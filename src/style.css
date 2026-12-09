@@ -342,6 +342,12 @@ button:disabled {
   word-break: break-all;
 }
 
+/* MIDI 機器と繋がっているときは緑で示す */
+#btn-midi.connected {
+  border-color: #3a7a4a;
+  color: #8fe0a0;
+}
+
 #btn-help {
   /* 縦 padding は他のヘッダボタンと揃え、横だけ詰めて正方形に近づける */
   width: 28px;

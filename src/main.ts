@@ -1,5 +1,6 @@
 import { CHANNEL_NAME, type DeckId, type DeckStatus, type VjMessage } from "./protocol";
 import { Library, type LibraryEntry } from "./library";
+import { createMidiController, type JogKind, type MidiState } from "./midi";
 
 const NUDGE_FINE_MS = 100;
 const NUDGE_COARSE_MS = 1000;
@@ -685,6 +686,63 @@ document.addEventListener("keydown", (event) => {
   if (handleHotkey(event.code, event.shiftKey)) event.preventDefault();
 });
 
+// --- MIDI コントローラ（DDJ-FLX4） ---
+// クロスフェーダー → フェーダー、ジョグ → 再生位置の微調整、PLAY → 再生/停止
+
+// ジョグ1目盛りあたりの移動量（ms）
+// 天面は大きめの送り、側面は細かい合わせ込み、SHIFT + 天面はサーチとして粗く動かす
+const JOG_MS_PER_TICK: Record<JogKind, number> = {
+  platter: 20,
+  ring: 5,
+  search: 100,
+};
+// ジョグは細かいメッセージが大量に届くので、溜めてからまとめてシークする
+const JOG_FLUSH_INTERVAL_MS = 50;
+
+const midiButton = $<HTMLButtonElement>("btn-midi");
+const pendingJogMs: Record<DeckId, number> = { a: 0, b: 0 };
+let jogFlushTimer: number | null = null;
+
+function flushJog(): void {
+  jogFlushTimer = null;
+  for (const deck of decks) {
+    const ms = pendingJogMs[deck.id];
+    if (ms === 0) continue;
+    pendingJogMs[deck.id] = 0;
+    nudge(deck, ms);
+  }
+}
+
+const MIDI_STATE_LABELS: Record<MidiState, string> = {
+  unsupported: "MIDI 非対応",
+  idle: "MIDI 接続",
+  denied: "MIDI 拒否",
+  "not-found": "MIDI 未検出",
+  connected: "MIDI",
+};
+
+const midi = createMidiController({
+  onCrossfader: (value) => setFader(value),
+  onJog: (deckId, ticks, kind) => {
+    pendingJogMs[deckId] += ticks * JOG_MS_PER_TICK[kind];
+    jogFlushTimer ??= window.setTimeout(flushJog, JOG_FLUSH_INTERVAL_MS);
+  },
+  onPlay: (deckId) => togglePlay(deckId === "a" ? deckA : deckB),
+  onStateChange: (state, deviceName) => {
+    midiButton.textContent =
+      state === "connected" ? `MIDI: ${deviceName}` : MIDI_STATE_LABELS[state];
+    midiButton.classList.toggle("connected", state === "connected");
+    midiButton.disabled = state === "unsupported";
+    if (state === "connected") updateMidiLeds();
+  },
+});
+
+midiButton.addEventListener("click", () => void midi.connect());
+
+function updateMidiLeds(): void {
+  for (const deck of decks) midi.setPlayLed(deck.id, deck.playing);
+}
+
 setFader(0);
 
 // --- スマホ用リモコン（WebSocket ブリッジ） ---
@@ -716,6 +774,7 @@ function deckStatus(deck: Deck): DeckStatus {
 }
 
 function sendStatus(): void {
+  updateMidiLeds();
   sendRemote({
     type: "status",
     fader: faderPosition,

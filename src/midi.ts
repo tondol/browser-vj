@@ -1,0 +1,170 @@
+import type { DeckId } from "./protocol";
+
+// Pioneer DDJ-FLX4 を Web MIDI API で受ける
+// MIDI メッセージの値は Mixxx の DDJ-FLX4 マッピング（Pioneer-DDJ-FLX4.midi.xml）準拠
+
+const DEVICE_NAME = "DDJ-FLX4";
+
+const NOTE_STATUS_TO_DECK: Record<number, DeckId> = { 0x90: "a", 0x91: "b" };
+const CC_STATUS_TO_DECK: Record<number, DeckId> = { 0xb0: "a", 0xb1: "b" };
+const DECK_TO_NOTE_STATUS: Record<DeckId, number> = { a: 0x90, b: 0x91 };
+
+const CC_STATUS_MIXER = 0xb6;
+const CC_CROSSFADER_MSB = 0x1f;
+const CC_CROSSFADER_LSB = 0x3f;
+
+const CC_JOG_RING = 0x21; // ジョグ側面
+const CC_JOG_PLATTER = 0x22; // ジョグ天面（VINYL モード ON）
+const CC_JOG_PLATTER_BEND = 0x23; // ジョグ天面（VINYL モード OFF）
+const CC_JOG_SEARCH = 0x29; // SHIFT + ジョグ天面
+
+const NOTE_PLAY = 0x0b;
+
+// ジョグは相対値で 64 が停止、64 より大きいと順回転・小さいと逆回転
+const JOG_CENTER = 64;
+
+const FOURTEEN_BIT_MAX = 0x3fff;
+
+// ring = 側面、platter = 天面、search = SHIFT + 天面
+export type JogKind = "ring" | "platter" | "search";
+
+export type MidiState = "unsupported" | "idle" | "denied" | "not-found" | "connected";
+
+export interface MidiHandlers {
+  // 0 = A, 1 = B
+  onCrossfader(value: number): void;
+  // ticks は回転量（正で順方向）、kind は回した場所
+  onJog(deck: DeckId, ticks: number, kind: JogKind): void;
+  onPlay(deck: DeckId): void;
+  onStateChange(state: MidiState, deviceName?: string): void;
+}
+
+export interface MidiController {
+  // ユーザー操作起点で呼ぶ（初回は Chrome の許可プロンプトが出る）
+  connect(): Promise<void>;
+  setPlayLed(deck: DeckId, on: boolean): void;
+}
+
+export function createMidiController(handlers: MidiHandlers): MidiController {
+  let access: MIDIAccess | null = null;
+  let input: MIDIInput | null = null;
+  let output: MIDIOutput | null = null;
+  let crossfaderMsb = 0;
+  // 実機の LED 状態は不明なので、未送信（undefined）なら必ず送る
+  const playLeds: Partial<Record<DeckId, boolean>> = {};
+
+  const supported = typeof navigator.requestMIDIAccess === "function";
+
+  function handleMessage(event: MIDIMessageEvent): void {
+    const data = event.data;
+    if (!data || data.length < 3) return;
+    const status = data[0]!;
+    const number = data[1]!;
+    const value = data[2]!;
+
+    if (status === CC_STATUS_MIXER) {
+      // 14bit 値は MSB → LSB の順に届く
+      // MSB だけでも追従させ、LSB が来たら精度を上げる
+      if (number === CC_CROSSFADER_MSB) {
+        crossfaderMsb = value;
+        handlers.onCrossfader((value << 7) / FOURTEEN_BIT_MAX);
+      } else if (number === CC_CROSSFADER_LSB) {
+        handlers.onCrossfader(((crossfaderMsb << 7) | value) / FOURTEEN_BIT_MAX);
+      }
+      return;
+    }
+
+    const ccDeck = CC_STATUS_TO_DECK[status];
+    if (ccDeck) {
+      switch (number) {
+        case CC_JOG_RING:
+          handlers.onJog(ccDeck, value - JOG_CENTER, "ring");
+          break;
+        case CC_JOG_PLATTER:
+        case CC_JOG_PLATTER_BEND:
+          handlers.onJog(ccDeck, value - JOG_CENTER, "platter");
+          break;
+        case CC_JOG_SEARCH:
+          handlers.onJog(ccDeck, value - JOG_CENTER, "search");
+          break;
+      }
+      return;
+    }
+
+    const noteDeck = NOTE_STATUS_TO_DECK[status];
+    // ボタンは押下で 0x7F、離すと 0x00 が届くので押下だけ拾う
+    if (noteDeck && number === NOTE_PLAY && value > 0) {
+      handlers.onPlay(noteDeck);
+    }
+  }
+
+  function findPort<T extends MIDIPort>(ports: Iterable<T>): T | null {
+    for (const port of ports) {
+      if (port.state === "connected" && port.name?.includes(DEVICE_NAME)) return port;
+    }
+    return null;
+  }
+
+  // 抜き差しに追従して入出力ポートを選び直す
+  function bind(): void {
+    if (!access) return;
+    const nextInput = findPort(access.inputs.values());
+    if (nextInput !== input) {
+      if (input) input.onmidimessage = null;
+      input = nextInput;
+      if (input) input.onmidimessage = handleMessage;
+    }
+    const nextOutput = findPort(access.outputs.values());
+    if (nextOutput !== output) {
+      output = nextOutput;
+      // 繋ぎ直した機器へ LED 状態を送り直す
+      for (const deck of Object.keys(playLeds) as DeckId[]) delete playLeds[deck];
+    }
+    if (input) {
+      handlers.onStateChange("connected", input.name ?? DEVICE_NAME);
+    } else {
+      handlers.onStateChange("not-found");
+    }
+  }
+
+  async function connect(): Promise<void> {
+    if (!supported) {
+      handlers.onStateChange("unsupported");
+      return;
+    }
+    if (access) {
+      bind();
+      return;
+    }
+    try {
+      access = await navigator.requestMIDIAccess({ sysex: false });
+    } catch {
+      handlers.onStateChange("denied");
+      return;
+    }
+    access.onstatechange = () => bind();
+    bind();
+  }
+
+  function setPlayLed(deck: DeckId, on: boolean): void {
+    if (!output || playLeds[deck] === on) return;
+    playLeds[deck] = on;
+    output.send([DECK_TO_NOTE_STATUS[deck], NOTE_PLAY, on ? 0x7f : 0x00]);
+  }
+
+  handlers.onStateChange(supported ? "idle" : "unsupported");
+
+  // 許可済みならプロンプトなしで繋がるので、起動時に自動接続する
+  if (supported && navigator.permissions) {
+    navigator.permissions
+      .query({ name: "midi" as PermissionName })
+      .then((status) => {
+        if (status.state === "granted") void connect();
+      })
+      .catch(() => {
+        // permissions.query が midi を知らない環境では手動接続に任せる
+      });
+  }
+
+  return { connect, setPlayLed };
+}
