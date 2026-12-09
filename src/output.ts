@@ -163,25 +163,40 @@ function renderGlitch(): void {
   glitchAnimId = requestAnimationFrame(renderGlitch);
 }
 
+// コントローラ側の再生速度（TEMPO フェーダー）
+// 追従のための微調整はこの値を基準に掛ける
+const baseRates: Record<DeckId, number> = { a: 1, b: 1 };
+
+function setBaseRate(deck: DeckId, rate: number): void {
+  if (baseRates[deck] === rate) return;
+  baseRates[deck] = rate;
+  // src 差し替え時の load で playbackRate は defaultPlaybackRate に戻る
+  videos[deck].defaultPlaybackRate = rate;
+  videos[deck].playbackRate = rate;
+}
+
 function applySync(message: Extract<VjMessage, { type: "sync" }>): void {
   const video = videos[message.deck];
   if (!video.src) return;
+  setBaseRate(message.deck, message.rate);
+  const rate = message.rate;
   // ループオフで終端に達して自然停止した場合、コントローラの停止検知より
   // 先にsyncが来てもplay()で頭出しされないようにする
   if (video.ended && !video.loop && message.playing) return;
   if (message.playing && video.paused) void video.play();
   if (!message.playing && !video.paused) video.pause();
-  const elapsed = message.playing ? (Date.now() - message.sentAt) / 1000 : 0;
+  // 送信からの経過時間ぶん、コントローラ側の再生速度で進んでいるはず
+  const elapsed = message.playing ? ((Date.now() - message.sentAt) / 1000) * rate : 0;
   const drift = video.currentTime - (message.time + elapsed);
   const hardLimit = message.playing ? DRIFT_HARD_SEEK_SEC : DRIFT_PAUSED_SEC;
   if (Math.abs(drift) > hardLimit) {
     video.currentTime = message.time + elapsed;
-    video.playbackRate = 1;
+    video.playbackRate = rate;
   } else if (message.playing && Math.abs(drift) > DRIFT_CHASE_SEC) {
     // 小さいズレはシークせず再生速度の微調整で滑らかに追従する
-    video.playbackRate = drift > 0 ? 1 - CHASE_RATE : 1 + CHASE_RATE;
+    video.playbackRate = rate * (drift > 0 ? 1 - CHASE_RATE : 1 + CHASE_RATE);
   } else {
-    video.playbackRate = 1;
+    video.playbackRate = rate;
   }
 }
 
@@ -212,6 +227,9 @@ channel.onmessage = (event) => {
       break;
     case "sync":
       applySync(message);
+      break;
+    case "rate":
+      setBaseRate(message.deck, message.value);
       break;
     case "color":
       setColor(message.deck, { r: message.r, g: message.g, b: message.b });

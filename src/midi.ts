@@ -22,6 +22,10 @@ const CC_JOG_SEARCH = 0x29; // SHIFT + ジョグ天面
 const CC_EQ_MSB_TO_BAND: Record<number, EqBand> = { 0x07: "hi", 0x0b: "mid", 0x0f: "low" };
 const CC_EQ_LSB_TO_BAND: Record<number, EqBand> = { 0x27: "hi", 0x2b: "mid", 0x2f: "low" };
 
+// TEMPO フェーダー（14bit）
+const CC_TEMPO_MSB = 0x00;
+const CC_TEMPO_LSB = 0x20;
+
 // チャンネルフェーダー（14bit）
 const CC_VOLUME_MSB = 0x13;
 const CC_VOLUME_LSB = 0x33;
@@ -50,6 +54,8 @@ export interface MidiHandlers {
   onEq(deck: DeckId, band: EqBand, value: number): void;
   // 0 = 下いっぱい、1 = 上いっぱい
   onVolume(deck: DeckId, value: number): void;
+  // MIDI の値をそのまま 0〜1 にしたもの（0.5 が中央）
+  onTempo(deck: DeckId, value: number): void;
   onStateChange(state: MidiState, deviceName?: string): void;
 }
 
@@ -69,6 +75,7 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
     b: { hi: 0, mid: 0, low: 0 },
   };
   const volumeMsb: Record<DeckId, number> = { a: 0, b: 0 };
+  const tempoMsb: Record<DeckId, number> = { a: 0, b: 0 };
   // 実機の LED 状態は不明なので、未送信（undefined）なら必ず送る
   const playLeds: Partial<Record<DeckId, boolean>> = {};
 
@@ -114,6 +121,13 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
           break;
         case CC_VOLUME_LSB:
           handlers.onVolume(ccDeck, ((volumeMsb[ccDeck] << 7) | value) / FOURTEEN_BIT_MAX);
+          break;
+        case CC_TEMPO_MSB:
+          tempoMsb[ccDeck] = value;
+          handlers.onTempo(ccDeck, (value << 7) / FOURTEEN_BIT_MAX);
+          break;
+        case CC_TEMPO_LSB:
+          handlers.onTempo(ccDeck, ((tempoMsb[ccDeck] << 7) | value) / FOURTEEN_BIT_MAX);
           break;
         case CC_JOG_RING:
           handlers.onJog(ccDeck, value - JOG_CENTER, "ring");

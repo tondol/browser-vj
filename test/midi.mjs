@@ -3,7 +3,7 @@
 // クロスフェーダー・PLAY ボタン・PLAY LED・ジョグによる位置調整を検証する
 
 import {
-  DEV_URL, launch, collectErrors, dropFile, openOutputWindow, sleep, createChecker, makeTestVideo,
+  DEV_URL, launch, collectErrors, dropFile, openOutputWindow, sleep, wrapDistance, createChecker, makeTestVideo,
 } from "./helpers.mjs";
 
 const red = makeTestVideo("red.mp4", "color=red:s=640x360:r=30");
@@ -171,6 +171,41 @@ check("volume full restores", full[0] > 200, JSON.stringify(full));
 color = await outputColor();
 check("volume full removes filter", color.filter === "none", color.filter);
 await page.keyboard.press("g");
+
+// --- TEMPO フェーダー → 再生速度 ---
+const rates = async () => ({
+  ctrl: await page.evaluate(() => document.getElementById("video-a").playbackRate),
+  preview: await page.evaluate(() => document.getElementById("preview-a").playbackRate),
+  output: await output.evaluate(() => document.getElementById("video-a").playbackRate),
+  label: await page.evaluate(() => document.getElementById("time-a").textContent),
+});
+
+await midiReceive([0x90, 0x0b, 0x7f]); // 再生を再開
+await eq(0xb0, 0x00, 0x3fff); // TEMPO 端 → +16%
+await sleep(300);
+let r = await rates();
+check("tempo max -> +16%", r.ctrl === 1.16 && r.preview === 1.16, JSON.stringify(r));
+check("output follows tempo", Math.abs(r.output - 1.16) < 0.1, String(r.output));
+check("rate shown in label", r.label.includes("+16.0%"), r.label);
+
+// 速度を変えたまま再生しても出力がずれないこと（ループ跨ぎを避けて短めに計測）
+await sleep(1500);
+const drift = await Promise.all([
+  page.evaluate(() => document.getElementById("video-a").currentTime),
+  output.evaluate(() => document.getElementById("video-a").currentTime),
+]);
+const tempoDrift = wrapDistance(drift[0], drift[1]);
+check("output stays in sync at +16%", tempoDrift < 0.15, `drift=${tempoDrift.toFixed(3)}`);
+
+await eq(0xb0, 0x00, 0); // 反対の端 → -16%
+await sleep(300);
+r = await rates();
+check("tempo min -> -16%", r.ctrl === 0.84, JSON.stringify(r));
+
+await eq(0xb0, 0x00, 0x2000); // 中央 → 等速
+await sleep(300);
+r = await rates();
+check("tempo center -> 1x", r.ctrl === 1 && !r.label.includes("%"), JSON.stringify(r));
 
 check("no JS errors", errors.length === 0, errors.join(" | "));
 

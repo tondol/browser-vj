@@ -17,7 +17,10 @@ export type VjMessage =
       time: number;
       playing: boolean;
       sentAt: number;
+      rate: number; // 再生速度（1 で等速）
     }
+  // 再生速度の変更（MIDI の TEMPO フェーダー）
+  | { type: "rate"; deck: DeckId; value: number }
   // スマホリモコンからライブラリを操作するためのメッセージ（WSブリッジ経由）。
   // 動画の中身（blob）は端末を跨げないため、一覧は id/name/thumb のみを送り、
   // 実ロードは id を指定してPC側（main.ts）が行う。

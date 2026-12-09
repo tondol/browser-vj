@@ -130,6 +130,16 @@ function seekTo(deck: Deck, time: number): void {
   post({ type: "seek", deck: deck.id, time: clamped });
 }
 
+function setRate(deck: Deck, rate: number): void {
+  if (deck.video.playbackRate === rate) return;
+  // src 差し替え時の load で playbackRate は defaultPlaybackRate に戻るので両方設定する
+  deck.video.defaultPlaybackRate = rate;
+  deck.video.playbackRate = rate;
+  previewVideos[deck.id].defaultPlaybackRate = rate;
+  previewVideos[deck.id].playbackRate = rate;
+  post({ type: "rate", deck: deck.id, value: rate });
+}
+
 function nudge(deck: Deck, ms: number): void {
   seekTo(deck, deck.video.currentTime + ms / 1000);
 }
@@ -598,6 +608,7 @@ function syncPreview(): void {
     if (Math.abs(pv.currentTime - deck.video.currentTime) > 0.1) {
       pv.currentTime = deck.video.currentTime;
     }
+    if (pv.playbackRate !== deck.video.playbackRate) pv.playbackRate = deck.video.playbackRate;
     if (deck.playing && pv.paused) void pv.play();
     if (!deck.playing && !pv.paused) pv.pause();
   }
@@ -614,6 +625,7 @@ channel.onmessage = (event) => {
     if (!deck.url) continue;
     post({ type: "load", deck: deck.id, url: deck.url, name: deck.fileName });
     post({ type: "loop", deck: deck.id, value: deck.loop });
+    post({ type: "rate", deck: deck.id, value: deck.video.playbackRate });
     post({ type: "seek", deck: deck.id, time: deck.video.currentTime });
     post({ type: deck.playing ? "play" : "pause", deck: deck.id });
   }
@@ -631,6 +643,7 @@ setInterval(() => {
       time: deck.video.currentTime,
       playing: deck.playing,
       sentAt: Date.now(),
+      rate: deck.video.playbackRate,
     });
   }
   // 再生中はスマホ側の進捗バーを動かすため、状態変化が無くても定期的に送る。
@@ -646,10 +659,18 @@ function formatTime(time: number): string {
   return `${minutes}:${seconds.toFixed(3).padStart(6, "0")}`;
 }
 
+// 等速のときは表示しない
+function formatRate(rate: number): string {
+  if (rate === 1) return "";
+  const percent = (rate - 1) * 100;
+  return ` (${percent > 0 ? "+" : ""}${percent.toFixed(1)}%)`;
+}
+
 function tick(): void {
   for (const deck of decks) {
     const { video } = deck;
-    deck.timeLabel.textContent = `${formatTime(video.currentTime)} / ${formatTime(video.duration)}`;
+    deck.timeLabel.textContent =
+      `${formatTime(video.currentTime)} / ${formatTime(video.duration)}` + formatRate(video.playbackRate);
     if (deck.url && video.duration && document.activeElement !== deck.seekBar) {
       deck.seekBar.value = String(Math.round((video.currentTime / video.duration) * 1000));
     }
@@ -749,6 +770,18 @@ function eqKnobToGain(value: number): number {
   return Math.round(value * 200) / 100;
 }
 
+// TEMPO フェーダーの可変幅（±16%）
+const TEMPO_RANGE = 0.16;
+// 中央のクリック位置付近は等速に戻す
+const TEMPO_CENTER_DEAD_ZONE = 0.01;
+
+// value は 0〜1（0.5 が中央）で、大きいほど速くする
+function tempoToRate(value: number): number {
+  const offset = (value - 0.5) * 2;
+  if (Math.abs(offset) <= TEMPO_CENTER_DEAD_ZONE * 2) return 1;
+  return Math.round((1 + offset * TEMPO_RANGE) * 1000) / 1000;
+}
+
 // チャンネルフェーダーの上端付近は元の明るさとみなし、フィルタを外せるようにする
 const VOLUME_TOP_DEAD_ZONE = 0.02;
 
@@ -789,6 +822,7 @@ const midi = createMidiController({
   onPlay: (deckId) => togglePlay(deckId === "a" ? deckA : deckB),
   onEq: (deckId, band, value) => setColorGain(deckId, EQ_BAND_TO_CHANNEL[band], eqKnobToGain(value)),
   onVolume: (deckId, value) => setDeckLevel(deckId, volumeToLevel(value)),
+  onTempo: (deckId, value) => setRate(deckId === "a" ? deckA : deckB, tempoToRate(value)),
   onStateChange: (state, deviceName) => {
     midiButton.textContent =
       state === "connected" ? `MIDI: ${deviceName}` : MIDI_STATE_LABELS[state];
