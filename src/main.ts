@@ -153,6 +153,40 @@ faderInput.addEventListener("input", () =>
 );
 faderInput.addEventListener("change", () => faderInput.blur());
 
+// --- グリッチエフェクト ---
+
+const glitchCheckbox = $<HTMLInputElement>("glitch-enabled");
+const glitchSlider = $<HTMLInputElement>("glitch-intensity");
+const glitchLabel = $<HTMLOutputElement>("glitch-value");
+let glitchEnabled = false;
+let glitchIntensity = 0.5;
+
+function sendGlitch(): void {
+  post({ type: "glitch", enabled: glitchEnabled, intensity: glitchIntensity });
+}
+
+function setGlitchEnabled(value: boolean): void {
+  glitchEnabled = value;
+  glitchCheckbox.checked = value;
+  sendGlitch();
+}
+
+function setGlitchIntensity(value: number, updateInput = true): void {
+  glitchIntensity = Math.min(Math.max(value, 0), 1);
+  if (updateInput) glitchSlider.value = String(Math.round(glitchIntensity * 1000));
+  glitchLabel.textContent = `${Math.round(glitchIntensity * 100)}%`;
+  sendGlitch();
+}
+
+glitchCheckbox.addEventListener("change", () => {
+  setGlitchEnabled(glitchCheckbox.checked);
+  glitchCheckbox.blur();
+});
+glitchSlider.addEventListener("input", () =>
+  setGlitchIntensity(Number(glitchSlider.value) / 1000, false),
+);
+glitchSlider.addEventListener("change", () => glitchSlider.blur());
+
 // --- ファイル選択 ---
 
 function isMp4(name: string): boolean {
@@ -545,6 +579,7 @@ channel.onmessage = (event) => {
     post({ type: deck.playing ? "play" : "pause", deck: deck.id });
   }
   post({ type: "fader", value: faderPosition });
+  post({ type: "glitch", enabled: glitchEnabled, intensity: glitchIntensity });
 };
 
 setInterval(() => {
@@ -630,6 +665,9 @@ function handleHotkey(code: string, shiftKey: boolean): boolean {
       break;
     case "KeyP":
       nudge(deckB, nudgeMs);
+      break;
+    case "KeyG":
+      setGlitchEnabled(!glitchEnabled);
       break;
     default:
       return false;

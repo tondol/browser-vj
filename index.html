@@ -65,6 +65,12 @@
         <div class="fader-labels"><span>A</span><span>B</span></div>
         <input type="range" id="fader" min="0" max="1000" value="0" />
         <output id="fader-value">A 100%</output>
+        <h2 class="section-gap">Glitch</h2>
+        <div class="glitch-controls">
+          <label class="loop-label"><input type="checkbox" id="glitch-enabled" />有効</label>
+          <input type="range" id="glitch-intensity" min="0" max="1000" value="500" />
+          <output id="glitch-value">50%</output>
+        </div>
       </section>
 
       <section class="deck" id="deck-b">
@@ -128,6 +134,7 @@
         <tr><td>L</td><td>Deck B 再生/停止</td></tr>
         <tr><td>Q / W</td><td>Deck A 位置 -100ms / +100ms（Shiftで±1s）</td></tr>
         <tr><td>O / P</td><td>Deck B 位置 -100ms / +100ms（Shiftで±1s）</td></tr>
+        <tr><td>G</td><td>グリッチ ON/OFF</td></tr>
       </table>
       <p class="help-note">ホットキーは出力ウィンドウにフォーカスがあるときも有効。</p>
 

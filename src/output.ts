@@ -13,6 +13,141 @@ const videos: Record<DeckId, HTMLVideoElement> = {
 };
 videos.b.style.opacity = "0";
 
+// --- グリッチエフェクト ---
+let glitchEnabled = false;
+let glitchIntensity = 0.5;
+let faderValue = 0;
+let glitchAnimId = 0;
+
+const glitchCanvas = document.getElementById("glitch-canvas") as HTMLCanvasElement;
+const glitchCtx = glitchCanvas.getContext("2d")!;
+const compCanvas = document.createElement("canvas");
+const compCtx = compCanvas.getContext("2d")!;
+const sliceCanvas = document.createElement("canvas");
+const sliceCtx = sliceCanvas.getContext("2d")!;
+const channelCanvas = document.createElement("canvas");
+const channelCtx = channelCanvas.getContext("2d")!;
+
+// 毎フレーム全画面を何度も描き直すので、内部解像度は上限を設けて負荷を抑える
+// 表示サイズへの拡大は CSS（width/height:100%）に任せる
+const GLITCH_MAX_WIDTH = 1280;
+
+function resizeGlitchCanvases(): void {
+  const cw = glitchCanvas.clientWidth || 1;
+  const ch = glitchCanvas.clientHeight || 1;
+  const scale = Math.min(1, GLITCH_MAX_WIDTH / cw);
+  const w = Math.max(1, Math.round(cw * scale));
+  const h = Math.max(1, Math.round(ch * scale));
+  for (const c of [glitchCanvas, compCanvas, sliceCanvas, channelCanvas]) {
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
+    }
+  }
+}
+
+// video 要素の object-fit: contain と同じ配置で描き、グリッチ ON/OFF で映像が歪まないようにする
+function drawContain(
+  ctx: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  w: number,
+  h: number,
+): void {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (vw === 0 || vh === 0) return;
+  const scale = Math.min(w / vw, h / vh);
+  const dw = vw * scale;
+  const dh = vh * scale;
+  ctx.drawImage(video, (w - dw) / 2, (h - dh) / 2, dw, dh);
+}
+
+function setGlitch(enabled: boolean, intensity: number): void {
+  glitchEnabled = enabled;
+  glitchIntensity = intensity;
+  glitchCanvas.hidden = !enabled;
+  if (enabled) {
+    resizeGlitchCanvases();
+    cancelAnimationFrame(glitchAnimId);
+    glitchAnimId = requestAnimationFrame(renderGlitch);
+  } else {
+    cancelAnimationFrame(glitchAnimId);
+  }
+}
+
+function renderGlitch(): void {
+  if (!glitchEnabled) return;
+  resizeGlitchCanvases();
+
+  const w = glitchCanvas.width;
+  const h = glitchCanvas.height;
+  if (w === 0 || h === 0) {
+    glitchAnimId = requestAnimationFrame(renderGlitch);
+    return;
+  }
+
+  // Phase 1: B レイヤーを channelCanvas に描画し、A の上に fader alpha で合成
+  channelCtx.globalCompositeOperation = "source-over";
+  channelCtx.globalAlpha = 1;
+  channelCtx.fillStyle = "#000";
+  channelCtx.fillRect(0, 0, w, h);
+  drawContain(channelCtx, videos.b, w, h);
+
+  compCtx.globalCompositeOperation = "source-over";
+  compCtx.globalAlpha = 1;
+  compCtx.fillStyle = "#000";
+  compCtx.fillRect(0, 0, w, h);
+  drawContain(compCtx, videos.a, w, h);
+  compCtx.globalAlpha = faderValue;
+  compCtx.drawImage(channelCanvas, 0, 0);
+  compCtx.globalAlpha = 1;
+
+  // Phase 2: 水平スライスのずらし（ディスプレイスメント）
+  sliceCtx.globalCompositeOperation = "source-over";
+  sliceCtx.globalAlpha = 1;
+  sliceCtx.drawImage(compCanvas, 0, 0);
+  const maxShift = Math.round(w * 0.08 * glitchIntensity);
+  const numBlocks = Math.floor(glitchIntensity * 10 * Math.random());
+  for (let i = 0; i < numBlocks; i++) {
+    const blockY = Math.floor(Math.random() * h);
+    const blockH = Math.min(
+      Math.floor(Math.random() * 50 * glitchIntensity) + 2,
+      h - blockY,
+    );
+    const shift = Math.round((Math.random() - 0.5) * 2 * maxShift);
+    sliceCtx.drawImage(compCanvas, 0, blockY, w, blockH, shift, blockY, w, blockH);
+  }
+
+  // Phase 3: RGB 色分離
+  const rgbShift = Math.round(
+    w * 0.02 * glitchIntensity * (0.5 + Math.random() * 0.5),
+  );
+  const dir = Math.random() > 0.5 ? 1 : -1;
+  const channels: [string, number][] = [
+    ["#ff0000", -rgbShift * dir],
+    ["#00ff00", 0],
+    ["#0000ff", rgbShift * dir],
+  ];
+
+  glitchCtx.clearRect(0, 0, w, h);
+  for (let i = 0; i < channels.length; i++) {
+    const [color, shift] = channels[i]!;
+    channelCtx.globalCompositeOperation = "source-over";
+    channelCtx.globalAlpha = 1;
+    channelCtx.clearRect(0, 0, w, h);
+    channelCtx.drawImage(sliceCanvas, 0, 0);
+    channelCtx.globalCompositeOperation = "multiply";
+    channelCtx.fillStyle = color;
+    channelCtx.fillRect(0, 0, w, h);
+
+    glitchCtx.globalCompositeOperation = i === 0 ? "source-over" : "lighter";
+    glitchCtx.drawImage(channelCanvas, shift, 0);
+  }
+  glitchCtx.globalCompositeOperation = "source-over";
+
+  glitchAnimId = requestAnimationFrame(renderGlitch);
+}
+
 function applySync(message: Extract<VjMessage, { type: "sync" }>): void {
   const video = videos[message.deck];
   if (!video.src) return;
@@ -55,6 +190,10 @@ channel.onmessage = (event) => {
       break;
     case "fader":
       videos.b.style.opacity = String(message.value);
+      faderValue = message.value;
+      break;
+    case "glitch":
+      setGlitch(message.enabled, message.intensity);
       break;
     case "sync":
       applySync(message);

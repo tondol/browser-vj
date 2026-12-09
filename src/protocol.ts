@@ -26,7 +26,8 @@ export type VjMessage =
   | { type: "library-load"; id: number; deck: DeckId }
   // スマホ側で「いまどちらのデッキが出力されているか」を表示するための現在状態。
   // fader は 0=A / 1=B。再生中フラグと読み込み中の動画名も併せて送る。
-  | { type: "status"; fader: number; decks: Record<DeckId, DeckStatus> };
+  | { type: "status"; fader: number; decks: Record<DeckId, DeckStatus> }
+  | { type: "glitch"; enabled: boolean; intensity: number };
 
 // スマホ一覧表示用の軽量なライブラリエントリ（File は含めない）。
 export interface LibraryRemoteEntry {
