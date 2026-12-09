@@ -189,22 +189,41 @@ glitchSlider.addEventListener("input", () =>
 );
 glitchSlider.addEventListener("change", () => glitchSlider.blur());
 
-// --- RGB ゲイン（デッキごとの色の強さ） ---
+// --- RGB ゲイン（デッキごとの色の強さ）と明るさ ---
+// 明るさ（0 でブラックアウト）は RGB ゲインに掛け合わせて1つのフィルタで処理する
 
 const colorGains: Record<DeckId, RgbGain> = { a: { ...NEUTRAL_GAIN }, b: { ...NEUTRAL_GAIN } };
+const deckLevels: Record<DeckId, number> = { a: 1, b: 1 };
 const updateColorFilter = createColorFilters();
 
+function effectiveGain(deckId: DeckId): RgbGain {
+  const gain = colorGains[deckId];
+  const level = deckLevels[deckId];
+  return { r: gain.r * level, g: gain.g * level, b: gain.b * level };
+}
+
 function sendColor(deckId: DeckId): void {
-  post({ type: "color", deck: deckId, ...colorGains[deckId] });
+  post({ type: "color", deck: deckId, ...effectiveGain(deckId) });
+}
+
+function applyColor(deckId: DeckId): void {
+  const gain = effectiveGain(deckId);
+  updateColorFilter(deckId, gain);
+  previewVideos[deckId].style.filter = colorFilterCss(deckId, gain);
+  sendColor(deckId);
 }
 
 function setColorGain(deckId: DeckId, channel: keyof RgbGain, value: number): void {
   const gain = colorGains[deckId];
   if (gain[channel] === value) return;
   gain[channel] = value;
-  updateColorFilter(deckId, gain);
-  previewVideos[deckId].style.filter = colorFilterCss(deckId, gain);
-  sendColor(deckId);
+  applyColor(deckId);
+}
+
+function setDeckLevel(deckId: DeckId, value: number): void {
+  if (deckLevels[deckId] === value) return;
+  deckLevels[deckId] = value;
+  applyColor(deckId);
 }
 
 // --- ファイル選択 ---
@@ -730,6 +749,15 @@ function eqKnobToGain(value: number): number {
   return Math.round(value * 200) / 100;
 }
 
+// チャンネルフェーダーの上端付近は元の明るさとみなし、フィルタを外せるようにする
+const VOLUME_TOP_DEAD_ZONE = 0.02;
+
+// 下いっぱいで 0（ブラックアウト）、上いっぱいで 1
+function volumeToLevel(value: number): number {
+  if (value >= 1 - VOLUME_TOP_DEAD_ZONE) return 1;
+  return Math.round(value * 100) / 100;
+}
+
 const midiButton = $<HTMLButtonElement>("btn-midi");
 const pendingJogMs: Record<DeckId, number> = { a: 0, b: 0 };
 let jogFlushTimer: number | null = null;
@@ -760,6 +788,7 @@ const midi = createMidiController({
   },
   onPlay: (deckId) => togglePlay(deckId === "a" ? deckA : deckB),
   onEq: (deckId, band, value) => setColorGain(deckId, EQ_BAND_TO_CHANNEL[band], eqKnobToGain(value)),
+  onVolume: (deckId, value) => setDeckLevel(deckId, volumeToLevel(value)),
   onStateChange: (state, deviceName) => {
     midiButton.textContent =
       state === "connected" ? `MIDI: ${deviceName}` : MIDI_STATE_LABELS[state];

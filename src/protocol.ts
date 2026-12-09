@@ -29,6 +29,7 @@ export type VjMessage =
   | { type: "status"; fader: number; decks: Record<DeckId, DeckStatus> }
   | { type: "glitch"; enabled: boolean; intensity: number }
   // デッキごとの RGB ゲイン（MIDI の EQ ノブ HI / MID / LOW を R / G / B に割り当てる）
+  // チャンネルフェーダーの明るさ（0 でブラックアウト）を掛け合わせた値を送る
   | { type: "color"; deck: DeckId; r: number; g: number; b: number };
 
 // スマホ一覧表示用の軽量なライブラリエントリ（File は含めない）。

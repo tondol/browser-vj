@@ -146,6 +146,30 @@ const restored = await pixel();
 check("center restores red", restored[0] > 200, JSON.stringify(restored));
 color = await outputColor();
 check("center removes filter", color.filter === "none", color.filter);
+
+// --- チャンネルフェーダー → 明るさ ---
+await eq(0xb0, 0x13, 0); // CH1 下いっぱい → ブラックアウト
+await sleep(500);
+const blackout = await pixel();
+check("volume 0 blacks out", blackout[0] < 30, JSON.stringify(blackout));
+
+await eq(0xb0, 0x13, 0x2000); // 半分 → R 半分程度
+await sleep(500);
+const half = await pixel();
+check("volume half dims", half[0] > 90 && half[0] < 170, JSON.stringify(half));
+
+await eq(0xb0, 0x07, 0x3fff); // HI 右いっぱい（R x2）と半分の明るさが掛け合わさる
+await sleep(300);
+color = await outputColor();
+check("EQ and volume multiply", color.matrix.startsWith("1 0 0 0 0"), color.matrix);
+await eq(0xb0, 0x07, 0x2000);
+
+await eq(0xb0, 0x13, 0x3fff); // 上いっぱい → 元の明るさ
+await sleep(500);
+const full = await pixel();
+check("volume full restores", full[0] > 200, JSON.stringify(full));
+color = await outputColor();
+check("volume full removes filter", color.filter === "none", color.filter);
 await page.keyboard.press("g");
 
 check("no JS errors", errors.length === 0, errors.join(" | "));

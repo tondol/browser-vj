@@ -22,6 +22,10 @@ const CC_JOG_SEARCH = 0x29; // SHIFT + ジョグ天面
 const CC_EQ_MSB_TO_BAND: Record<number, EqBand> = { 0x07: "hi", 0x0b: "mid", 0x0f: "low" };
 const CC_EQ_LSB_TO_BAND: Record<number, EqBand> = { 0x27: "hi", 0x2b: "mid", 0x2f: "low" };
 
+// チャンネルフェーダー（14bit）
+const CC_VOLUME_MSB = 0x13;
+const CC_VOLUME_LSB = 0x33;
+
 const NOTE_PLAY = 0x0b;
 
 // ジョグは相対値で 64 が停止、64 より大きいと順回転・小さいと逆回転
@@ -44,6 +48,8 @@ export interface MidiHandlers {
   onPlay(deck: DeckId): void;
   // 0 = 左いっぱい、0.5 = 中央、1 = 右いっぱい
   onEq(deck: DeckId, band: EqBand, value: number): void;
+  // 0 = 下いっぱい、1 = 上いっぱい
+  onVolume(deck: DeckId, value: number): void;
   onStateChange(state: MidiState, deviceName?: string): void;
 }
 
@@ -62,6 +68,7 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
     a: { hi: 0, mid: 0, low: 0 },
     b: { hi: 0, mid: 0, low: 0 },
   };
+  const volumeMsb: Record<DeckId, number> = { a: 0, b: 0 };
   // 実機の LED 状態は不明なので、未送信（undefined）なら必ず送る
   const playLeds: Partial<Record<DeckId, boolean>> = {};
 
@@ -101,6 +108,13 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
         return;
       }
       switch (number) {
+        case CC_VOLUME_MSB:
+          volumeMsb[ccDeck] = value;
+          handlers.onVolume(ccDeck, (value << 7) / FOURTEEN_BIT_MAX);
+          break;
+        case CC_VOLUME_LSB:
+          handlers.onVolume(ccDeck, ((volumeMsb[ccDeck] << 7) | value) / FOURTEEN_BIT_MAX);
+          break;
         case CC_JOG_RING:
           handlers.onJog(ccDeck, value - JOG_CENTER, "ring");
           break;
