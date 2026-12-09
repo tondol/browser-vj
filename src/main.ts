@@ -1,6 +1,7 @@
 import { CHANNEL_NAME, type DeckId, type DeckStatus, type VjMessage } from "./protocol";
 import { Library, type LibraryEntry } from "./library";
-import { createMidiController, type JogKind, type MidiState } from "./midi";
+import { createMidiController, type EqBand, type JogKind, type MidiState } from "./midi";
+import { colorFilterCss, createColorFilters, NEUTRAL_GAIN, type RgbGain } from "./color";
 
 const NUDGE_FINE_MS = 100;
 const NUDGE_COARSE_MS = 1000;
@@ -187,6 +188,24 @@ glitchSlider.addEventListener("input", () =>
   setGlitchIntensity(Number(glitchSlider.value) / 1000, false),
 );
 glitchSlider.addEventListener("change", () => glitchSlider.blur());
+
+// --- RGB ゲイン（デッキごとの色の強さ） ---
+
+const colorGains: Record<DeckId, RgbGain> = { a: { ...NEUTRAL_GAIN }, b: { ...NEUTRAL_GAIN } };
+const updateColorFilter = createColorFilters();
+
+function sendColor(deckId: DeckId): void {
+  post({ type: "color", deck: deckId, ...colorGains[deckId] });
+}
+
+function setColorGain(deckId: DeckId, channel: keyof RgbGain, value: number): void {
+  const gain = colorGains[deckId];
+  if (gain[channel] === value) return;
+  gain[channel] = value;
+  updateColorFilter(deckId, gain);
+  previewVideos[deckId].style.filter = colorFilterCss(deckId, gain);
+  sendColor(deckId);
+}
 
 // --- ファイル選択 ---
 
@@ -581,6 +600,7 @@ channel.onmessage = (event) => {
   }
   post({ type: "fader", value: faderPosition });
   post({ type: "glitch", enabled: glitchEnabled, intensity: glitchIntensity });
+  for (const deck of decks) sendColor(deck.id);
 };
 
 setInterval(() => {
@@ -699,6 +719,17 @@ const JOG_MS_PER_TICK: Record<JogKind, number> = {
 // ジョグは細かいメッセージが大量に届くので、溜めてからまとめてシークする
 const JOG_FLUSH_INTERVAL_MS = 50;
 
+// EQ ノブ HI / MID / LOW → R / G / B のゲイン
+const EQ_BAND_TO_CHANNEL: Record<EqBand, keyof RgbGain> = { hi: "r", mid: "g", low: "b" };
+// ノブの中央付近はクリック位置のばらつきを吸収して元の色に戻す
+const EQ_CENTER_DEAD_ZONE = 0.03;
+
+// 左いっぱいで 0（その色を消す）、中央で 1、右いっぱいで 2（倍）
+function eqKnobToGain(value: number): number {
+  if (Math.abs(value - 0.5) <= EQ_CENTER_DEAD_ZONE) return 1;
+  return Math.round(value * 200) / 100;
+}
+
 const midiButton = $<HTMLButtonElement>("btn-midi");
 const pendingJogMs: Record<DeckId, number> = { a: 0, b: 0 };
 let jogFlushTimer: number | null = null;
@@ -728,6 +759,7 @@ const midi = createMidiController({
     jogFlushTimer ??= window.setTimeout(flushJog, JOG_FLUSH_INTERVAL_MS);
   },
   onPlay: (deckId) => togglePlay(deckId === "a" ? deckA : deckB),
+  onEq: (deckId, band, value) => setColorGain(deckId, EQ_BAND_TO_CHANNEL[band], eqKnobToGain(value)),
   onStateChange: (state, deviceName) => {
     midiButton.textContent =
       state === "connected" ? `MIDI: ${deviceName}` : MIDI_STATE_LABELS[state];

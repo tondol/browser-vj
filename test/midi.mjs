@@ -3,7 +3,7 @@
 // クロスフェーダー・PLAY ボタン・PLAY LED・ジョグによる位置調整を検証する
 
 import {
-  DEV_URL, launch, collectErrors, dropFile, sleep, createChecker, makeTestVideo,
+  DEV_URL, launch, collectErrors, dropFile, openOutputWindow, sleep, createChecker, makeTestVideo,
 } from "./helpers.mjs";
 
 const red = makeTestVideo("red.mp4", "color=red:s=640x360:r=30");
@@ -97,6 +97,56 @@ check("shift jog searches +1s", Math.abs(afterSearch - afterRing - 1) < 0.02, `$
 await midiReceive([0xb1, 0x22, 0x40 + 10]); // Deck B 側（未ロード）は A に影響しない
 await sleep(300);
 check("deck B jog does not move deck A", Math.abs((await timeA()) - afterSearch) < 0.001);
+
+// --- EQ ノブ → RGB ゲイン ---
+const output = await openOutputWindow(browser, page);
+collectErrors(output, "output", errors);
+await sleep(500);
+
+const eq = async (deckStatus, msb, value14) => {
+  await midiReceive([deckStatus, msb, value14 >> 7]);
+  await midiReceive([deckStatus, msb + 0x20, value14 & 0x7f]);
+};
+const outputColor = () =>
+  output.evaluate(() => ({
+    filter: document.getElementById("video-a").style.filter,
+    matrix: document.querySelector("#rgb-gain-a feColorMatrix").getAttribute("values"),
+  }));
+
+await eq(0xb0, 0x07, 0); // HI 左いっぱい → R = 0
+await eq(0xb0, 0x0f, 0x3fff); // LOW 右いっぱい → B = 2
+await sleep(300);
+let color = await outputColor();
+check("EQ applies filter to output", color.filter.includes("rgb-gain-a"), color.filter);
+check("HI -> R 0, LOW -> B 2", color.matrix.startsWith("0 0 0 0 0 0 1 0 0 0 0 0 2 0 0"), color.matrix);
+const previewFilter = await page.evaluate(() => document.getElementById("preview-a").style.filter);
+check("EQ applies filter to preview", previewFilter.includes("rgb-gain-a"), previewFilter);
+
+// グリッチ経路（強度 0 = 素通し）で実際の描画色を確かめる（赤い動画の R を 0 にすると黒になる）
+await page.evaluate(() => {
+  const slider = document.getElementById("glitch-intensity");
+  slider.value = "0";
+  slider.dispatchEvent(new Event("input"));
+});
+await page.keyboard.press("g");
+await sleep(500);
+const pixel = () =>
+  output.evaluate(() => {
+    const c = document.getElementById("glitch-canvas");
+    const d = c.getContext("2d").getImageData(c.width >> 1, c.height >> 1, 1, 1).data;
+    return [d[0], d[1], d[2]];
+  });
+const dark = await pixel();
+check("R gain 0 turns red video black", dark[0] < 30, JSON.stringify(dark));
+
+await eq(0xb0, 0x07, 0x2000); // HI 中央 → R = 1
+await eq(0xb0, 0x0f, 0x2000); // LOW 中央 → B = 1
+await sleep(500);
+const restored = await pixel();
+check("center restores red", restored[0] > 200, JSON.stringify(restored));
+color = await outputColor();
+check("center removes filter", color.filter === "none", color.filter);
+await page.keyboard.press("g");
 
 check("no JS errors", errors.length === 0, errors.join(" | "));
 

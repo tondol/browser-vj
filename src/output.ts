@@ -1,4 +1,5 @@
 import { CHANNEL_NAME, type DeckId, type VjMessage } from "./protocol";
+import { colorFilterCss, createColorFilters, NEUTRAL_GAIN, type RgbGain } from "./color";
 
 const DRIFT_HARD_SEEK_SEC = 0.5;
 const DRIFT_CHASE_SEC = 0.02;
@@ -12,6 +13,16 @@ const videos: Record<DeckId, HTMLVideoElement> = {
   b: document.getElementById("video-b") as HTMLVideoElement,
 };
 videos.b.style.opacity = "0";
+
+// --- RGB ゲイン ---
+const colorGains: Record<DeckId, RgbGain> = { a: { ...NEUTRAL_GAIN }, b: { ...NEUTRAL_GAIN } };
+const updateColorFilter = createColorFilters();
+
+function setColor(deck: DeckId, gain: RgbGain): void {
+  colorGains[deck] = gain;
+  updateColorFilter(deck, gain);
+  videos[deck].style.filter = colorFilterCss(deck, gain);
+}
 
 // --- グリッチエフェクト ---
 let glitchEnabled = false;
@@ -47,19 +58,23 @@ function resizeGlitchCanvases(): void {
 }
 
 // video 要素の object-fit: contain と同じ配置で描き、グリッチ ON/OFF で映像が歪まないようにする
+// RGB ゲインも video 要素と同じ SVG フィルタで掛ける
 function drawContain(
   ctx: CanvasRenderingContext2D,
-  video: HTMLVideoElement,
+  deck: DeckId,
   w: number,
   h: number,
 ): void {
+  const video = videos[deck];
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   if (vw === 0 || vh === 0) return;
   const scale = Math.min(w / vw, h / vh);
   const dw = vw * scale;
   const dh = vh * scale;
+  ctx.filter = colorFilterCss(deck, colorGains[deck]);
   ctx.drawImage(video, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  ctx.filter = "none";
 }
 
 function setGlitch(enabled: boolean, intensity: number): void {
@@ -91,13 +106,13 @@ function renderGlitch(): void {
   channelCtx.globalAlpha = 1;
   channelCtx.fillStyle = "#000";
   channelCtx.fillRect(0, 0, w, h);
-  drawContain(channelCtx, videos.b, w, h);
+  drawContain(channelCtx, "b", w, h);
 
   compCtx.globalCompositeOperation = "source-over";
   compCtx.globalAlpha = 1;
   compCtx.fillStyle = "#000";
   compCtx.fillRect(0, 0, w, h);
-  drawContain(compCtx, videos.a, w, h);
+  drawContain(compCtx, "a", w, h);
   compCtx.globalAlpha = faderValue;
   compCtx.drawImage(channelCanvas, 0, 0);
   compCtx.globalAlpha = 1;
@@ -197,6 +212,9 @@ channel.onmessage = (event) => {
       break;
     case "sync":
       applySync(message);
+      break;
+    case "color":
+      setColor(message.deck, { r: message.r, g: message.g, b: message.b });
       break;
   }
 };

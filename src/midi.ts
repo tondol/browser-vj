@@ -18,6 +18,10 @@ const CC_JOG_PLATTER = 0x22; // ジョグ天面（VINYL モード ON）
 const CC_JOG_PLATTER_BEND = 0x23; // ジョグ天面（VINYL モード OFF）
 const CC_JOG_SEARCH = 0x29; // SHIFT + ジョグ天面
 
+// EQ ノブ（14bit: MSB と LSB は 0x20 違い）
+const CC_EQ_MSB_TO_BAND: Record<number, EqBand> = { 0x07: "hi", 0x0b: "mid", 0x0f: "low" };
+const CC_EQ_LSB_TO_BAND: Record<number, EqBand> = { 0x27: "hi", 0x2b: "mid", 0x2f: "low" };
+
 const NOTE_PLAY = 0x0b;
 
 // ジョグは相対値で 64 が停止、64 より大きいと順回転・小さいと逆回転
@@ -28,6 +32,8 @@ const FOURTEEN_BIT_MAX = 0x3fff;
 // ring = 側面、platter = 天面、search = SHIFT + 天面
 export type JogKind = "ring" | "platter" | "search";
 
+export type EqBand = "hi" | "mid" | "low";
+
 export type MidiState = "unsupported" | "idle" | "denied" | "not-found" | "connected";
 
 export interface MidiHandlers {
@@ -36,6 +42,8 @@ export interface MidiHandlers {
   // ticks は回転量（正で順方向）、kind は回した場所
   onJog(deck: DeckId, ticks: number, kind: JogKind): void;
   onPlay(deck: DeckId): void;
+  // 0 = 左いっぱい、0.5 = 中央、1 = 右いっぱい
+  onEq(deck: DeckId, band: EqBand, value: number): void;
   onStateChange(state: MidiState, deviceName?: string): void;
 }
 
@@ -50,6 +58,10 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
   let input: MIDIInput | null = null;
   let output: MIDIOutput | null = null;
   let crossfaderMsb = 0;
+  const eqMsb: Record<DeckId, Record<EqBand, number>> = {
+    a: { hi: 0, mid: 0, low: 0 },
+    b: { hi: 0, mid: 0, low: 0 },
+  };
   // 実機の LED 状態は不明なので、未送信（undefined）なら必ず送る
   const playLeds: Partial<Record<DeckId, boolean>> = {};
 
@@ -76,6 +88,18 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
 
     const ccDeck = CC_STATUS_TO_DECK[status];
     if (ccDeck) {
+      const msbBand = CC_EQ_MSB_TO_BAND[number];
+      if (msbBand) {
+        eqMsb[ccDeck][msbBand] = value;
+        handlers.onEq(ccDeck, msbBand, (value << 7) / FOURTEEN_BIT_MAX);
+        return;
+      }
+      const lsbBand = CC_EQ_LSB_TO_BAND[number];
+      if (lsbBand) {
+        const full = (eqMsb[ccDeck][lsbBand] << 7) | value;
+        handlers.onEq(ccDeck, lsbBand, full / FOURTEEN_BIT_MAX);
+        return;
+      }
       switch (number) {
         case CC_JOG_RING:
           handlers.onJog(ccDeck, value - JOG_CENTER, "ring");
