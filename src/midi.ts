@@ -35,6 +35,10 @@ const CC_VOLUME_MSB = 0x13;
 const CC_VOLUME_LSB = 0x33;
 
 const NOTE_PLAY = 0x0b;
+// LOOP セクション（IN / OUT / RELOOP・EXIT）
+const NOTE_LOOP_IN = 0x10;
+const NOTE_LOOP_OUT = 0x11;
+const NOTE_RELOOP = 0x4d;
 // ジョグ天面のタッチ（SHIFT 押下中は別の番号で届く）
 const NOTE_JOG_TOUCH = 0x36;
 const NOTE_JOG_TOUCH_SHIFT = 0x67;
@@ -43,6 +47,16 @@ const NOTE_JOG_TOUCH_SHIFT = 0x67;
 const JOG_CENTER = 64;
 
 const FOURTEEN_BIT_MAX = 0x3fff;
+
+// LED ごとの data1（SHIFT 押下中の表示も揃えるため、SHIFT 側の番号にも送る）
+const LED_NOTES: Record<Led, number[]> = {
+  play: [NOTE_PLAY],
+  loopIn: [NOTE_LOOP_IN, 0x4c],
+  loopOut: [NOTE_LOOP_OUT, 0x4e],
+  reloop: [NOTE_RELOOP, 0x50],
+};
+
+export type Led = "play" | "loopIn" | "loopOut" | "reloop";
 
 // ring = 側面、platter = 天面、search = SHIFT + 天面
 export type JogKind = "ring" | "platter" | "search";
@@ -57,6 +71,9 @@ export interface MidiHandlers {
   // ticks は回転量（正で順方向）、kind は回した場所
   onJog(deck: DeckId, ticks: number, kind: JogKind): void;
   onPlay(deck: DeckId): void;
+  onLoopIn(deck: DeckId): void;
+  onLoopOut(deck: DeckId): void;
+  onReloop(deck: DeckId): void;
   // ジョグ天面に触れたら true、離したら false
   onJogTouch(deck: DeckId, touched: boolean): void;
   // 0 = 左いっぱい、0.5 = 中央、1 = 右いっぱい
@@ -73,7 +90,7 @@ export interface MidiHandlers {
 export interface MidiController {
   // ユーザー操作起点で呼ぶ（初回は Chrome の許可プロンプトが出る）
   connect(): Promise<void>;
-  setPlayLed(deck: DeckId, on: boolean): void;
+  setLed(deck: DeckId, led: Led, on: boolean): void;
 }
 
 export function createMidiController(handlers: MidiHandlers): MidiController {
@@ -89,7 +106,7 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
   const tempoMsb: Record<DeckId, number> = { a: 0, b: 0 };
   const cfxMsb: Record<DeckId, number> = { a: 0, b: 0 };
   // 実機の LED 状態は不明なので、未送信（undefined）なら必ず送る
-  const playLeds: Partial<Record<DeckId, boolean>> = {};
+  const leds = new Map<string, boolean>();
 
   const supported = typeof navigator.requestMIDIAccess === "function";
 
@@ -167,8 +184,21 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
     const noteDeck = NOTE_STATUS_TO_DECK[status];
     if (!noteDeck) return;
     // ボタンは押下で 0x7F、離すと 0x00 が届くので押下だけ拾う
-    if (number === NOTE_PLAY && value > 0) {
-      handlers.onPlay(noteDeck);
+    if (value > 0) {
+      switch (number) {
+        case NOTE_PLAY:
+          handlers.onPlay(noteDeck);
+          break;
+        case NOTE_LOOP_IN:
+          handlers.onLoopIn(noteDeck);
+          break;
+        case NOTE_LOOP_OUT:
+          handlers.onLoopOut(noteDeck);
+          break;
+        case NOTE_RELOOP:
+          handlers.onReloop(noteDeck);
+          break;
+      }
     }
     // タッチは触れた・離したの両方を拾う
     if (number === NOTE_JOG_TOUCH || number === NOTE_JOG_TOUCH_SHIFT) {
@@ -196,7 +226,7 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
     if (nextOutput !== output) {
       output = nextOutput;
       // 繋ぎ直した機器へ LED 状態を送り直す
-      for (const deck of Object.keys(playLeds) as DeckId[]) delete playLeds[deck];
+      leds.clear();
     }
     if (input) {
       handlers.onStateChange("connected", input.name ?? DEVICE_NAME);
@@ -224,10 +254,13 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
     bind();
   }
 
-  function setPlayLed(deck: DeckId, on: boolean): void {
-    if (!output || playLeds[deck] === on) return;
-    playLeds[deck] = on;
-    output.send([DECK_TO_NOTE_STATUS[deck], NOTE_PLAY, on ? 0x7f : 0x00]);
+  function setLed(deck: DeckId, led: Led, on: boolean): void {
+    const key = `${deck}:${led}`;
+    if (!output || leds.get(key) === on) return;
+    leds.set(key, on);
+    for (const note of LED_NOTES[led]) {
+      output.send([DECK_TO_NOTE_STATUS[deck], note, on ? 0x7f : 0x00]);
+    }
   }
 
   handlers.onStateChange(supported ? "idle" : "unsupported");
@@ -244,5 +277,5 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
       });
   }
 
-  return { connect, setPlayLed };
+  return { connect, setLed };
 }

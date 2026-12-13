@@ -27,6 +27,16 @@ interface Deck {
   fileName: string;
   playing: boolean;
   loop: boolean;
+  ab: AbLoop;
+  abButtons: { in: HTMLButtonElement; out: HTMLButtonElement; reloop: HTMLButtonElement };
+  abRegion: HTMLElement;
+}
+
+// AB ループの区間（秒）、looping は区間内を繰り返している最中か
+interface AbLoop {
+  in: number | null;
+  out: number | null;
+  looping: boolean;
 }
 
 function createDeck(id: DeckId): Deck {
@@ -41,7 +51,19 @@ function createDeck(id: DeckId): Deck {
     fileName: "",
     playing: false,
     loop: true,
+    ab: { in: null, out: null, looping: false },
+    abButtons: {
+      in: $(`btn-ab-in-${id}`),
+      out: $(`btn-ab-out-${id}`),
+      reloop: $(`btn-ab-reloop-${id}`),
+    },
+    abRegion: $(`ab-region-${id}`),
   };
+  deck.abButtons.in.addEventListener("click", () => setAbIn(deck));
+  deck.abButtons.out.addEventListener("click", () => setAbOut(deck));
+  deck.abButtons.reloop.addEventListener("click", () => toggleAbLoop(deck));
+  // rAF が止まる裏タブでも区間の終わりで折り返せるようにする
+  deck.video.addEventListener("timeupdate", () => checkAbLoop(deck));
   // ループオフで終端に達したら停止状態に落とす
   deck.video.addEventListener("ended", () => {
     if (deck.playing) {
@@ -102,6 +124,9 @@ function loadFile(deck: Deck, file: File): void {
   deck.playButton.disabled = false;
   previewVideos[deck.id].src = deck.url;
   post({ type: "load", deck: deck.id, url: deck.url, name: file.name });
+  // 前の動画の区間は意味を持たないので捨てる
+  deck.ab = { in: null, out: null, looping: false };
+  renderAbLoop(deck);
   startPlayback(deck);
   if (oldUrl) {
     // ミラー側が新しいURLへ切り替えるまでの猶予をとってから解放する
@@ -142,6 +167,71 @@ function setRate(deck: Deck, rate: number): void {
 
 function nudge(deck: Deck, ms: number): void {
   seekTo(deck, deck.video.currentTime + ms / 1000);
+}
+
+// --- AB ループ ---
+// IN で開始点、OUT で終了点を置くとすぐ開始点へ戻って区間を繰り返す
+// RELOOP は繰り返し中なら抜け、抜けていれば開始点へ戻って繰り返しを再開する
+// 出力ウィンドウへは seek を送るだけで、折り返しの判断はコントローラが行う
+
+// これより短い区間は作らない（押し間違いで OUT を連打したときの暴走よけ）
+const AB_MIN_LENGTH_SEC = 0.05;
+
+function setAbIn(deck: Deck): void {
+  if (!deck.url) return;
+  // 新しい開始点を置いたら終了点は置き直す
+  deck.ab = { in: deck.video.currentTime, out: null, looping: false };
+  renderAbLoop(deck);
+}
+
+function setAbOut(deck: Deck): void {
+  const start = deck.ab.in;
+  if (!deck.url || start === null) return;
+  const end = deck.video.currentTime;
+  if (end - start < AB_MIN_LENGTH_SEC) return;
+  deck.ab = { in: start, out: end, looping: true };
+  seekTo(deck, start);
+  renderAbLoop(deck);
+}
+
+function toggleAbLoop(deck: Deck): void {
+  const { in: start, out: end } = deck.ab;
+  if (start === null || end === null) return;
+  deck.ab.looping = !deck.ab.looping;
+  if (deck.ab.looping) seekTo(deck, start);
+  renderAbLoop(deck);
+}
+
+// 再生中に終了点を越えたら開始点へ戻す
+// 停止中はジョグで終了点の先を見られるよう折り返さない（再生を始めたら戻る）
+function checkAbLoop(deck: Deck): void {
+  const { in: start, out: end, looping } = deck.ab;
+  if (!looping || !deck.playing || start === null || end === null) return;
+  if (deck.video.currentTime >= end) seekTo(deck, start);
+}
+
+function renderAbLoop(deck: Deck): void {
+  const { in: start, out: end, looping } = deck.ab;
+  const buttons = deck.abButtons;
+  buttons.in.disabled = !deck.url;
+  buttons.out.disabled = start === null;
+  buttons.reloop.disabled = end === null;
+  buttons.in.classList.toggle("set", start !== null);
+  buttons.out.classList.toggle("set", end !== null);
+  buttons.reloop.classList.toggle("looping", looping);
+  buttons.reloop.textContent = looping ? "EXIT" : "RELOOP";
+
+  const duration = deck.video.duration;
+  const region = deck.abRegion;
+  region.hidden = start === null || !duration;
+  if (start !== null && duration) {
+    // 終了点が未定のうちは開始点の位置に細い印だけ出す
+    region.style.setProperty("--ab-start", String(start / duration));
+    region.style.setProperty("--ab-length", String(end === null ? 0 : (end - start) / duration));
+    region.style.minWidth = end === null ? "2px" : "";
+    region.classList.toggle("inactive", !looping);
+  }
+  updateMidiLeds();
 }
 
 // --- フェーダー (0 = A, 1 = B) ---
@@ -685,6 +775,7 @@ function formatRate(rate: number): string {
 function tick(): void {
   for (const deck of decks) {
     const { video } = deck;
+    checkAbLoop(deck);
     deck.timeLabel.textContent =
       `${formatTime(video.currentTime)} / ${formatTime(video.duration)}` + formatRate(video.playbackRate);
     if (deck.url && video.duration && document.activeElement !== deck.seekBar) {
@@ -898,6 +989,9 @@ const midi = createMidiController({
     heldByJogTouch[deckId] = false;
     togglePlay(deckById(deckId));
   },
+  onLoopIn: (deckId) => setAbIn(deckById(deckId)),
+  onLoopOut: (deckId) => setAbOut(deckById(deckId)),
+  onReloop: (deckId) => toggleAbLoop(deckById(deckId)),
   onJogTouch: (deckId, touched) => {
     const deck = deckById(deckId);
     if (touched) {
@@ -927,9 +1021,24 @@ const midi = createMidiController({
 
 midiButton.addEventListener("click", () => void midi.connect());
 
+// AB ループ中は実機と同じく IN / OUT の LED を点滅させる
+const AB_LED_BLINK_MS = 500;
+let abLedBlinkOn = true;
+
 function updateMidiLeds(): void {
-  for (const deck of decks) midi.setPlayLed(deck.id, deck.playing);
+  for (const deck of decks) {
+    const { in: start, out: end, looping } = deck.ab;
+    midi.setLed(deck.id, "play", deck.playing);
+    midi.setLed(deck.id, "loopIn", looping ? abLedBlinkOn : start !== null);
+    midi.setLed(deck.id, "loopOut", looping ? abLedBlinkOn : end !== null);
+    midi.setLed(deck.id, "reloop", looping);
+  }
 }
+
+setInterval(() => {
+  abLedBlinkOn = !abLedBlinkOn;
+  if (decks.some((deck) => deck.ab.looping)) updateMidiLeds();
+}, AB_LED_BLINK_MS);
 
 setFader(0);
 

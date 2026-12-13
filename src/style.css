@@ -109,6 +109,45 @@ input[type="range"] {
   cursor: pointer;
 }
 
+/* シークバーの上に AB ループの範囲を重ねる */
+.seek-wrap {
+  position: relative;
+  /* Chrome の range のつまみの半径（範囲をつまみの中心位置に合わせる） */
+  --thumb-half: 8px;
+}
+
+.ab-region {
+  position: absolute;
+  top: 50%;
+  height: 8px;
+  transform: translateY(-50%);
+  left: calc(var(--thumb-half) + (100% - 2 * var(--thumb-half)) * var(--ab-start, 0));
+  width: calc((100% - 2 * var(--thumb-half)) * var(--ab-length, 0));
+  background: rgba(122, 138, 255, 0.55);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+/* 解除中（RELOOP 待ち）は薄く示す */
+.ab-region.inactive {
+  background: rgba(122, 138, 255, 0.2);
+}
+
+.ab-group {
+  display: flex;
+  gap: 4px;
+}
+
+.ab-group button.set {
+  border-color: #7a8aff;
+  color: #c4ccff;
+}
+
+.ab-group button.looping {
+  background: #4a52a0;
+  border-color: #7a8aff;
+}
+
 .nudge-group {
   display: flex;
   gap: 4px;

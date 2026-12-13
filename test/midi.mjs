@@ -303,6 +303,54 @@ await midiReceive([0x90, 0x36, 0x00]);
 await sleep(200);
 check("jog touch while paused keeps paused", await pausedA());
 
+// --- LOOP IN / OUT / RELOOP・EXIT → AB ループ ---
+const lastSent = (status, note) =>
+  page.evaluate((s, n) => window.__midi.sent.filter((m) => m[0] === s && m[1] === n).at(-1)?.[2], status, note);
+const reloopText = () => page.evaluate(() => document.getElementById("btn-ab-reloop-a").textContent);
+
+// 4秒の動画なので、区間を抜けたあとも終端で巻き戻らないよう頭から始める
+await page.evaluate(() => { document.getElementById("video-a").currentTime = 0; });
+await midiReceive([0x90, 0x0b, 0x7f]); // 再生
+await sleep(300);
+await midiReceive([0x90, 0x10, 0x7f]); // LOOP IN
+await midiReceive([0x90, 0x10, 0x00]);
+const abIn = await timeA();
+await sleep(150);
+check("loop in LED on", (await lastSent(0x90, 0x10)) === 0x7f);
+check("loop in also lights shift LED", (await lastSent(0x90, 0x4c)) === 0x7f);
+await sleep(500);
+await midiReceive([0x90, 0x11, 0x7f]); // LOOP OUT → 開始点へ戻って繰り返す
+await midiReceive([0x90, 0x11, 0x00]);
+const afterOut = await timeA();
+check("loop out jumps back to in", Math.abs(afterOut - abIn) < 0.1, `in=${abIn} now=${afterOut}`);
+check("reloop LED on while looping", (await lastSent(0x90, 0x4d)) === 0x7f);
+check("reloop button shows EXIT", (await reloopText()) === "EXIT", await reloopText());
+check("AB region shown", await page.evaluate(() => !document.getElementById("ab-region-a").hidden));
+
+// 区間（約0.6秒）より長く再生しても区間内に留まる
+let stayed = true;
+for (let i = 0; i < 12; i++) {
+  await sleep(100);
+  const t = await timeA();
+  if (t < abIn - 0.05 || t > abIn + 0.8) stayed = false;
+}
+check("stays within AB loop", stayed);
+
+await midiReceive([0x90, 0x4d, 0x7f]); // EXIT
+await midiReceive([0x90, 0x4d, 0x00]);
+await sleep(150);
+check("reloop LED off after exit", (await lastSent(0x90, 0x4d)) === 0x00);
+check("reloop button shows RELOOP", (await reloopText()) === "RELOOP", await reloopText());
+await sleep(1200);
+check("plays past out after exit", (await timeA()) > abIn + 1, String(await timeA()));
+
+await midiReceive([0x90, 0x4d, 0x7f]); // RELOOP → 開始点へ戻る
+await midiReceive([0x90, 0x4d, 0x00]);
+check("reloop jumps back to in", Math.abs((await timeA()) - abIn) < 0.1, String(await timeA()));
+await midiReceive([0x90, 0x4d, 0x7f]); // 抜けておく
+await midiReceive([0x90, 0x0b, 0x7f]); // 停止
+await sleep(100);
+
 check("no JS errors", errors.length === 0, errors.join(" | "));
 
 await browser.close();
