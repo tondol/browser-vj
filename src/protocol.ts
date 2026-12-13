@@ -30,7 +30,9 @@ export type VjMessage =
   // スマホ側で「いまどちらのデッキが出力されているか」を表示するための現在状態。
   // fader は 0=A / 1=B。再生中フラグと読み込み中の動画名も併せて送る。
   | { type: "status"; fader: number; decks: Record<DeckId, DeckStatus> }
-  | { type: "glitch"; enabled: boolean; intensity: number }
+  // デッキごとのエフェクト量（MIDI の CFX ノブ）、enabled は全体の ON/OFF
+  // amount は -1〜1 で、正がグリッチ・負が残像・0 でエフェクトなし
+  | { type: "fx"; enabled: boolean; amount: Record<DeckId, number> }
   // デッキごとの RGB ゲイン（MIDI の EQ ノブ HI / MID / LOW を R / G / B に割り当てる）
   // チャンネルフェーダーの明るさ（0 でブラックアウト）を掛け合わせた値を送る
   | { type: "color"; deck: DeckId; r: number; g: number; b: number };

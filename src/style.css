@@ -161,15 +161,53 @@ button:disabled {
   margin-top: 16px;
 }
 
-.glitch-controls {
+.fx-controls {
   text-align: center;
 }
 
-#glitch-value {
-  display: block;
+.fx-sliders {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
   margin-top: 6px;
   font-size: 12px;
   color: #99a;
+}
+
+/* A / B のスライダーの間に、上下端の向きの意味と有効チェックを並べる */
+.fx-center {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  padding: calc(1em + 6px) 0 calc(1em + 6px);
+  font-size: 11px;
+}
+
+.fx-center .loop-label {
+  color: #ddd;
+}
+
+.fx-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 縦向きにして、上をグリッチ（正）、下を残像（負）にする */
+.fx-col input[type="range"] {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: auto;
+  height: 140px;
+}
+
+/* 量が 0 のときは空になるので、高さを確保してレイアウトを崩さない */
+.fx-col output {
+  min-width: 7em;
+  min-height: 1.2em;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 

@@ -66,11 +66,25 @@
         <div class="fader-labels"><span>A</span><span>B</span></div>
         <input type="range" id="fader" min="0" max="1000" value="0" />
         <output id="fader-value">A 100%</output>
-        <h2 class="section-gap">Glitch</h2>
-        <div class="glitch-controls">
-          <label class="loop-label"><input type="checkbox" id="glitch-enabled" />有効</label>
-          <input type="range" id="glitch-intensity" min="0" max="1000" value="500" />
-          <output id="glitch-value">50%</output>
+        <h2 class="section-gap">FX</h2>
+        <div class="fx-controls">
+          <div class="fx-sliders">
+            <div class="fx-col">
+              <span>A</span>
+              <input type="range" id="fx-amount-a" min="-1000" max="1000" value="0" />
+              <output id="fx-value-a"></output>
+            </div>
+            <div class="fx-center">
+              <span>↑ グリッチ</span>
+              <label class="loop-label"><input type="checkbox" id="fx-enabled" checked />有効</label>
+              <span>↓ 残像</span>
+            </div>
+            <div class="fx-col">
+              <span>B</span>
+              <input type="range" id="fx-amount-b" min="-1000" max="1000" value="0" />
+              <output id="fx-value-b"></output>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -135,7 +149,7 @@
         <tr><td>L</td><td>Deck B 再生/停止</td></tr>
         <tr><td>Q / W</td><td>Deck A 位置 -100ms / +100ms（Shiftで±1s）</td></tr>
         <tr><td>O / P</td><td>Deck B 位置 -100ms / +100ms（Shiftで±1s）</td></tr>
-        <tr><td>G</td><td>グリッチ ON/OFF</td></tr>
+        <tr><td>G</td><td>FX（グリッチ・残像）ON/OFF（量はデッキごとにスライダーで設定）</td></tr>
       </table>
       <p class="help-note">ホットキーは出力ウィンドウにフォーカスがあるときも有効。</p>
 
@@ -149,6 +163,7 @@
         <tr><td>TEMPO（左 / 右）</td><td>Deck A / B の再生速度（±16%、中央で等速）</td></tr>
         <tr><td>EQ HI / MID / LOW</td><td>そのデッキの R / G / B の強さ（左で消える・中央で元の色・右で倍）</td></tr>
         <tr><td>チャンネルフェーダー</td><td>そのデッキの明るさ（下げきるとブラックアウト）</td></tr>
+        <tr><td>CFX（CH1 / CH2）</td><td>Deck A / B のエフェクト（中央で OFF、右でグリッチ・左で残像）</td></tr>
       </table>
       <p class="help-note">右上の「MIDI 接続」から接続する（初回はブラウザの許可が必要）。一度許可すれば次回からは自動で接続する。</p>
 

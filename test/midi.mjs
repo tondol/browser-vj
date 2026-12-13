@@ -122,17 +122,21 @@ check("HI -> R 0, LOW -> B 2", color.matrix.startsWith("0 0 0 0 0 0 1 0 0 0 0 0 
 const previewFilter = await page.evaluate(() => document.getElementById("preview-a").style.filter);
 check("EQ applies filter to preview", previewFilter.includes("rgb-gain-a"), previewFilter);
 
-// グリッチ経路（強度 0 = 素通し）で実際の描画色を確かめる（赤い動画の R を 0 にすると黒になる）
-await page.evaluate(() => {
-  const slider = document.getElementById("glitch-intensity");
-  slider.value = "0";
-  slider.dispatchEvent(new Event("input"));
-});
-await page.keyboard.press("g");
+// FX 経路（ずれが出ないごく弱いグリッチ）で実際の描画色を確かめる（赤い動画の R を 0 にすると黒になる）
+const setFxSlider = (deck, value) =>
+  page.evaluate(
+    ([d, v]) => {
+      const slider = document.getElementById(`fx-amount-${d}`);
+      slider.value = String(v);
+      slider.dispatchEvent(new Event("input"));
+    },
+    [deck, value],
+  );
+await setFxSlider("a", 1);
 await sleep(500);
 const pixel = () =>
   output.evaluate(() => {
-    const c = document.getElementById("glitch-canvas");
+    const c = document.getElementById("fx-canvas");
     const d = c.getContext("2d").getImageData(c.width >> 1, c.height >> 1, 1, 1).data;
     return [d[0], d[1], d[2]];
   });
@@ -170,7 +174,52 @@ const full = await pixel();
 check("volume full restores", full[0] > 200, JSON.stringify(full));
 color = await outputColor();
 check("volume full removes filter", color.filter === "none", color.filter);
+
+// 残像でも描画色が追従すること（前フレームは薄まっていき、最終的に今のフレームになる）
+await setFxSlider("a", -1000);
+await sleep(300);
+const trailRed = await pixel();
+check("trail keeps red video red", trailRed[0] > 200, JSON.stringify(trailRed));
+await eq(0xb0, 0x13, 0); // ブラックアウトすると残像が薄まって黒になる
+await sleep(1000);
+const trailFaded = await pixel();
+check("trail fades to blackout", trailFaded[0] < 30, JSON.stringify(trailFaded));
+await eq(0xb0, 0x13, 0x3fff);
+await setFxSlider("a", 0);
+
+// --- CFX ノブ → デッキごとのエフェクト（右でグリッチ、左で残像） ---
+const fxState = async () => ({
+  a: await page.evaluate(() => document.getElementById("fx-value-a").textContent),
+  b: await page.evaluate(() => document.getElementById("fx-value-b").textContent),
+  canvasHidden: await output.evaluate(() => document.getElementById("fx-canvas").hidden),
+});
+
+await sleep(300);
+let g = await fxState();
+check("fx off when both amounts are 0", g.canvasHidden, JSON.stringify(g));
+
+await eq(0xb6, 0x17, 0x3fff); // CH1 CFX 右いっぱい → Deck A グリッチ 100%
+await sleep(300);
+g = await fxState();
+check("CFX CH1 right -> deck A glitch 100%", g.a === "グリッチ 100%" && g.b === "", JSON.stringify(g));
+check("fx canvas shown", !g.canvasHidden, JSON.stringify(g));
+
+await eq(0xb6, 0x18, 0); // CH2 CFX 左いっぱい → Deck B 残像 100%
+await sleep(300);
+g = await fxState();
+check("CFX CH2 left -> deck B trail 100%", g.b === "残像 100%", JSON.stringify(g));
+
+await page.keyboard.press("g"); // 全体 OFF
+await sleep(300);
+g = await fxState();
+check("G disables fx", g.canvasHidden && g.a === "グリッチ 100%", JSON.stringify(g));
 await page.keyboard.press("g");
+
+await eq(0xb6, 0x17, 0x2000); // 中央 → OFF
+await eq(0xb6, 0x18, 0x2000);
+await sleep(300);
+g = await fxState();
+check("CFX center -> OFF", g.a === "" && g.b === "" && g.canvasHidden, JSON.stringify(g));
 
 // --- TEMPO フェーダー → 再生速度 ---
 const rates = async () => ({

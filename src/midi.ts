@@ -13,6 +13,10 @@ const CC_STATUS_MIXER = 0xb6;
 const CC_CROSSFADER_MSB = 0x1f;
 const CC_CROSSFADER_LSB = 0x3f;
 
+// CFX ノブ（Mixxx では FILTER、14bit）はミキサーの status でチャンネルごとに data1 が違う
+const CC_CFX_MSB_TO_DECK: Record<number, DeckId> = { 0x17: "a", 0x18: "b" };
+const CC_CFX_LSB_TO_DECK: Record<number, DeckId> = { 0x37: "a", 0x38: "b" };
+
 const CC_JOG_RING = 0x21; // ジョグ側面
 const CC_JOG_PLATTER = 0x22; // ジョグ天面（VINYL モード ON）
 const CC_JOG_PLATTER_BEND = 0x23; // ジョグ天面（VINYL モード OFF）
@@ -56,6 +60,8 @@ export interface MidiHandlers {
   onVolume(deck: DeckId, value: number): void;
   // MIDI の値をそのまま 0〜1 にしたもの（0.5 が中央）
   onTempo(deck: DeckId, value: number): void;
+  // 0 = 左いっぱい、0.5 = 中央、1 = 右いっぱい
+  onCfx(deck: DeckId, value: number): void;
   onStateChange(state: MidiState, deviceName?: string): void;
 }
 
@@ -76,6 +82,7 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
   };
   const volumeMsb: Record<DeckId, number> = { a: 0, b: 0 };
   const tempoMsb: Record<DeckId, number> = { a: 0, b: 0 };
+  const cfxMsb: Record<DeckId, number> = { a: 0, b: 0 };
   // 実機の LED 状態は不明なので、未送信（undefined）なら必ず送る
   const playLeds: Partial<Record<DeckId, boolean>> = {};
 
@@ -96,6 +103,15 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
         handlers.onCrossfader((value << 7) / FOURTEEN_BIT_MAX);
       } else if (number === CC_CROSSFADER_LSB) {
         handlers.onCrossfader(((crossfaderMsb << 7) | value) / FOURTEEN_BIT_MAX);
+      }
+      const cfxDeck = CC_CFX_MSB_TO_DECK[number];
+      if (cfxDeck) {
+        cfxMsb[cfxDeck] = value;
+        handlers.onCfx(cfxDeck, (value << 7) / FOURTEEN_BIT_MAX);
+      }
+      const cfxLsbDeck = CC_CFX_LSB_TO_DECK[number];
+      if (cfxLsbDeck) {
+        handlers.onCfx(cfxLsbDeck, ((cfxMsb[cfxLsbDeck] << 7) | value) / FOURTEEN_BIT_MAX);
       }
       return;
     }

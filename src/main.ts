@@ -165,39 +165,55 @@ faderInput.addEventListener("input", () =>
 );
 faderInput.addEventListener("change", () => faderInput.blur());
 
-// --- グリッチエフェクト ---
+// --- エフェクト（グリッチ・残像） ---
 
-const glitchCheckbox = $<HTMLInputElement>("glitch-enabled");
-const glitchSlider = $<HTMLInputElement>("glitch-intensity");
-const glitchLabel = $<HTMLOutputElement>("glitch-value");
-let glitchEnabled = false;
-let glitchIntensity = 0.5;
+// 量はデッキごとに -1〜1（正でグリッチ、負で残像、0 でなし）、有効チェックは全体の ON/OFF
 
-function sendGlitch(): void {
-  post({ type: "glitch", enabled: glitchEnabled, intensity: glitchIntensity });
+const fxCheckbox = $<HTMLInputElement>("fx-enabled");
+const fxSliders: Record<DeckId, HTMLInputElement> = {
+  a: $("fx-amount-a"),
+  b: $("fx-amount-b"),
+};
+const fxLabels: Record<DeckId, HTMLOutputElement> = {
+  a: $("fx-value-a"),
+  b: $("fx-value-b"),
+};
+let fxEnabled = true;
+const fxAmount: Record<DeckId, number> = { a: 0, b: 0 };
+
+function sendFx(): void {
+  post({ type: "fx", enabled: fxEnabled, amount: { ...fxAmount } });
 }
 
-function setGlitchEnabled(value: boolean): void {
-  glitchEnabled = value;
-  glitchCheckbox.checked = value;
-  sendGlitch();
+function setFxEnabled(value: boolean): void {
+  fxEnabled = value;
+  fxCheckbox.checked = value;
+  sendFx();
 }
 
-function setGlitchIntensity(value: number, updateInput = true): void {
-  glitchIntensity = Math.min(Math.max(value, 0), 1);
-  if (updateInput) glitchSlider.value = String(Math.round(glitchIntensity * 1000));
-  glitchLabel.textContent = `${Math.round(glitchIntensity * 100)}%`;
-  sendGlitch();
+function formatFx(amount: number): string {
+  const percent = Math.round(Math.abs(amount) * 100);
+  if (percent === 0) return "";
+  return `${amount > 0 ? "グリッチ" : "残像"} ${percent}%`;
 }
 
-glitchCheckbox.addEventListener("change", () => {
-  setGlitchEnabled(glitchCheckbox.checked);
-  glitchCheckbox.blur();
+function setFxAmount(deckId: DeckId, value: number, updateInput = true): void {
+  const amount = Math.min(Math.max(value, -1), 1);
+  fxAmount[deckId] = amount;
+  if (updateInput) fxSliders[deckId].value = String(Math.round(amount * 1000));
+  fxLabels[deckId].textContent = formatFx(amount);
+  sendFx();
+}
+
+fxCheckbox.addEventListener("change", () => {
+  setFxEnabled(fxCheckbox.checked);
+  fxCheckbox.blur();
 });
-glitchSlider.addEventListener("input", () =>
-  setGlitchIntensity(Number(glitchSlider.value) / 1000, false),
-);
-glitchSlider.addEventListener("change", () => glitchSlider.blur());
+for (const deckId of ["a", "b"] as const) {
+  const slider = fxSliders[deckId];
+  slider.addEventListener("input", () => setFxAmount(deckId, Number(slider.value) / 1000, false));
+  slider.addEventListener("change", () => slider.blur());
+}
 
 // --- RGB ゲイン（デッキごとの色の強さ）と明るさ ---
 // 明るさ（0 でブラックアウト）は RGB ゲインに掛け合わせて1つのフィルタで処理する
@@ -630,7 +646,7 @@ channel.onmessage = (event) => {
     post({ type: deck.playing ? "play" : "pause", deck: deck.id });
   }
   post({ type: "fader", value: faderPosition });
-  post({ type: "glitch", enabled: glitchEnabled, intensity: glitchIntensity });
+  sendFx();
   for (const deck of decks) sendColor(deck.id);
 };
 
@@ -728,7 +744,7 @@ function handleHotkey(code: string, shiftKey: boolean): boolean {
       nudge(deckB, nudgeMs);
       break;
     case "KeyG":
-      setGlitchEnabled(!glitchEnabled);
+      setFxEnabled(!fxEnabled);
       break;
     default:
       return false;
@@ -791,6 +807,17 @@ function volumeToLevel(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+// CFX ノブの中央付近はクリック位置のばらつきを吸収してエフェクトを切る
+const CFX_CENTER_DEAD_ZONE = 0.03;
+
+// 中央で 0（エフェクトなし）、右（HI 側）いっぱいで 1（グリッチ）、左（LOW 側）いっぱいで -1（残像）
+function cfxToFxAmount(value: number): number {
+  const offset = Math.abs(value - 0.5);
+  if (offset <= CFX_CENTER_DEAD_ZONE) return 0;
+  const ratio = (offset - CFX_CENTER_DEAD_ZONE) / (0.5 - CFX_CENTER_DEAD_ZONE);
+  return Math.sign(value - 0.5) * Math.min(Math.round(ratio * 100) / 100, 1);
+}
+
 const midiButton = $<HTMLButtonElement>("btn-midi");
 const pendingJogMs: Record<DeckId, number> = { a: 0, b: 0 };
 let jogFlushTimer: number | null = null;
@@ -823,6 +850,7 @@ const midi = createMidiController({
   onEq: (deckId, band, value) => setColorGain(deckId, EQ_BAND_TO_CHANNEL[band], eqKnobToGain(value)),
   onVolume: (deckId, value) => setDeckLevel(deckId, volumeToLevel(value)),
   onTempo: (deckId, value) => setRate(deckId === "a" ? deckA : deckB, tempoToRate(value)),
+  onCfx: (deckId, value) => setFxAmount(deckId, cfxToFxAmount(value)),
   onStateChange: (state, deviceName) => {
     midiButton.textContent =
       state === "connected" ? `MIDI: ${deviceName}` : MIDI_STATE_LABELS[state];

@@ -24,16 +24,33 @@ function setColor(deck: DeckId, gain: RgbGain): void {
   videos[deck].style.filter = colorFilterCss(deck, gain);
 }
 
-// --- グリッチエフェクト ---
-let glitchEnabled = false;
-let glitchIntensity = 0.5;
+// --- エフェクト（グリッチ・残像） ---
+// デッキごとにエフェクトを掛けてから、フェーダーで A/B を合成する
+// amount は -1〜1 で、正がグリッチ・負が残像
+let fxActive = false;
+const fxAmount: Record<DeckId, number> = { a: 0, b: 0 };
 let faderValue = 0;
-let glitchAnimId = 0;
+let fxAnimId = 0;
 
-const glitchCanvas = document.getElementById("glitch-canvas") as HTMLCanvasElement;
-const glitchCtx = glitchCanvas.getContext("2d")!;
-const compCanvas = document.createElement("canvas");
-const compCtx = compCanvas.getContext("2d")!;
+// 残像で前フレームを残す割合の上限（1 に近いと映像が止まって見える）
+const TRAIL_MAX_PERSISTENCE = 0.9;
+
+const fxCanvas = document.getElementById("fx-canvas") as HTMLCanvasElement;
+const fxCtx = fxCanvas.getContext("2d")!;
+// デッキごとのエフェクト済みの映像（残像ではここに前フレームが残る）
+const layerCanvases: Record<DeckId, HTMLCanvasElement> = {
+  a: document.createElement("canvas"),
+  b: document.createElement("canvas"),
+};
+const layerCtxs: Record<DeckId, CanvasRenderingContext2D> = {
+  a: layerCanvases.a.getContext("2d")!,
+  b: layerCanvases.b.getContext("2d")!,
+};
+// レイヤーに残像の元になる前フレームがあるか（別の描き方をしたら捨てる）
+const trailHasHistory: Record<DeckId, boolean> = { a: false, b: false };
+// エフェクト前の映像（object-fit: contain で配置したもの）
+const sourceCanvas = document.createElement("canvas");
+const sourceCtx = sourceCanvas.getContext("2d")!;
 const sliceCanvas = document.createElement("canvas");
 const sliceCtx = sliceCanvas.getContext("2d")!;
 const channelCanvas = document.createElement("canvas");
@@ -41,23 +58,25 @@ const channelCtx = channelCanvas.getContext("2d")!;
 
 // 毎フレーム全画面を何度も描き直すので、内部解像度は上限を設けて負荷を抑える
 // 表示サイズへの拡大は CSS（width/height:100%）に任せる
-const GLITCH_MAX_WIDTH = 1280;
+const FX_MAX_WIDTH = 1280;
 
-function resizeGlitchCanvases(): void {
-  const cw = glitchCanvas.clientWidth || 1;
-  const ch = glitchCanvas.clientHeight || 1;
-  const scale = Math.min(1, GLITCH_MAX_WIDTH / cw);
+function resizeFxCanvases(): void {
+  const cw = fxCanvas.clientWidth || 1;
+  const ch = fxCanvas.clientHeight || 1;
+  const scale = Math.min(1, FX_MAX_WIDTH / cw);
   const w = Math.max(1, Math.round(cw * scale));
   const h = Math.max(1, Math.round(ch * scale));
-  for (const c of [glitchCanvas, compCanvas, sliceCanvas, channelCanvas]) {
-    if (c.width !== w || c.height !== h) {
-      c.width = w;
-      c.height = h;
-    }
+  if (fxCanvas.width === w && fxCanvas.height === h) return;
+  for (const c of [fxCanvas, layerCanvases.a, layerCanvases.b, sourceCanvas, sliceCanvas, channelCanvas]) {
+    c.width = w;
+    c.height = h;
   }
+  // サイズ変更で canvas の中身は消える
+  trailHasHistory.a = false;
+  trailHasHistory.b = false;
 }
 
-// video 要素の object-fit: contain と同じ配置で描き、グリッチ ON/OFF で映像が歪まないようにする
+// video 要素の object-fit: contain と同じ配置で描き、エフェクト ON/OFF で映像が歪まないようにする
 // RGB ゲインも video 要素と同じ SVG フィルタで掛ける
 function drawContain(
   ctx: CanvasRenderingContext2D,
@@ -77,76 +96,94 @@ function drawContain(
   ctx.filter = "none";
 }
 
-function setGlitch(enabled: boolean, intensity: number): void {
-  glitchEnabled = enabled;
-  glitchIntensity = intensity;
-  glitchCanvas.hidden = !enabled;
-  if (enabled) {
-    resizeGlitchCanvases();
-    cancelAnimationFrame(glitchAnimId);
-    glitchAnimId = requestAnimationFrame(renderGlitch);
-  } else {
-    cancelAnimationFrame(glitchAnimId);
+function setFx(enabled: boolean, amount: Record<DeckId, number>): void {
+  fxAmount.a = amount.a;
+  fxAmount.b = amount.b;
+  // どちらのデッキも 0 なら canvas を止めて video 要素の表示に戻し、描画負荷をなくす
+  const nextActive = enabled && (amount.a !== 0 || amount.b !== 0);
+  if (nextActive && !fxActive) {
+    // 止めている間の古いフレームを残像に混ぜない
+    trailHasHistory.a = false;
+    trailHasHistory.b = false;
+  }
+  fxActive = nextActive;
+  fxCanvas.hidden = !fxActive;
+  cancelAnimationFrame(fxAnimId);
+  if (fxActive) {
+    resizeFxCanvases();
+    fxAnimId = requestAnimationFrame(renderFx);
   }
 }
 
-function renderGlitch(): void {
-  if (!glitchEnabled) return;
-  resizeGlitchCanvases();
+// 1デッキ分の映像を黒背景に object-fit: contain で描く
+function drawSource(deck: DeckId, w: number, h: number): void {
+  sourceCtx.globalCompositeOperation = "source-over";
+  sourceCtx.globalAlpha = 1;
+  sourceCtx.fillStyle = "#000";
+  sourceCtx.fillRect(0, 0, w, h);
+  drawContain(sourceCtx, deck, w, h);
+}
 
-  const w = glitchCanvas.width;
-  const h = glitchCanvas.height;
-  if (w === 0 || h === 0) {
-    glitchAnimId = requestAnimationFrame(renderGlitch);
-    return;
+// 1デッキ分の映像にエフェクトを掛けて、そのデッキのレイヤーに描く
+function renderDeckLayer(deck: DeckId, w: number, h: number): HTMLCanvasElement {
+  const amount = fxAmount[deck];
+  const ctx = layerCtxs[deck];
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+  if (amount < 0) {
+    drawTrail(deck, -amount, w, h);
+  } else {
+    trailHasHistory[deck] = false;
+    if (amount > 0) {
+      drawGlitch(deck, amount, w, h);
+    } else {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, w, h);
+      drawContain(ctx, deck, w, h);
+    }
   }
+  return layerCanvases[deck];
+}
 
-  // Phase 1: B レイヤーを channelCanvas に描画し、A の上に fader alpha で合成
-  channelCtx.globalCompositeOperation = "source-over";
-  channelCtx.globalAlpha = 1;
-  channelCtx.fillStyle = "#000";
-  channelCtx.fillRect(0, 0, w, h);
-  drawContain(channelCtx, "b", w, h);
+// 前フレームの上に今のフレームを薄く重ね、動きが尾を引くようにする
+function drawTrail(deck: DeckId, amount: number, w: number, h: number): void {
+  const ctx = layerCtxs[deck];
+  drawSource(deck, w, h);
+  ctx.globalAlpha = trailHasHistory[deck] ? 1 - amount * TRAIL_MAX_PERSISTENCE : 1;
+  ctx.drawImage(sourceCanvas, 0, 0);
+  ctx.globalAlpha = 1;
+  trailHasHistory[deck] = true;
+}
 
-  compCtx.globalCompositeOperation = "source-over";
-  compCtx.globalAlpha = 1;
-  compCtx.fillStyle = "#000";
-  compCtx.fillRect(0, 0, w, h);
-  drawContain(compCtx, "a", w, h);
-  compCtx.globalAlpha = faderValue;
-  compCtx.drawImage(channelCanvas, 0, 0);
-  compCtx.globalAlpha = 1;
+function drawGlitch(deck: DeckId, intensity: number, w: number, h: number): void {
+  const ctx = layerCtxs[deck];
+  drawSource(deck, w, h);
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, w, h);
 
-  // Phase 2: 水平スライスのずらし（ディスプレイスメント）
+  // 水平スライスのずらし（ディスプレイスメント）
   sliceCtx.globalCompositeOperation = "source-over";
   sliceCtx.globalAlpha = 1;
-  sliceCtx.drawImage(compCanvas, 0, 0);
-  const maxShift = Math.round(w * 0.08 * glitchIntensity);
-  const numBlocks = Math.floor(glitchIntensity * 10 * Math.random());
+  sliceCtx.drawImage(sourceCanvas, 0, 0);
+  const maxShift = Math.round(w * 0.08 * intensity);
+  const numBlocks = Math.floor(intensity * 10 * Math.random());
   for (let i = 0; i < numBlocks; i++) {
     const blockY = Math.floor(Math.random() * h);
-    const blockH = Math.min(
-      Math.floor(Math.random() * 50 * glitchIntensity) + 2,
-      h - blockY,
-    );
+    const blockH = Math.min(Math.floor(Math.random() * 50 * intensity) + 2, h - blockY);
     const shift = Math.round((Math.random() - 0.5) * 2 * maxShift);
-    sliceCtx.drawImage(compCanvas, 0, blockY, w, blockH, shift, blockY, w, blockH);
+    sliceCtx.drawImage(sourceCanvas, 0, blockY, w, blockH, shift, blockY, w, blockH);
   }
 
-  // Phase 3: RGB 色分離
-  const rgbShift = Math.round(
-    w * 0.02 * glitchIntensity * (0.5 + Math.random() * 0.5),
-  );
+  // RGB 色分離（黒の上に各色を加算する）
+  const rgbShift = Math.round(w * 0.02 * intensity * (0.5 + Math.random() * 0.5));
   const dir = Math.random() > 0.5 ? 1 : -1;
   const channels: [string, number][] = [
     ["#ff0000", -rgbShift * dir],
     ["#00ff00", 0],
     ["#0000ff", rgbShift * dir],
   ];
-
-  glitchCtx.clearRect(0, 0, w, h);
-  for (let i = 0; i < channels.length; i++) {
-    const [color, shift] = channels[i]!;
+  ctx.globalCompositeOperation = "lighter";
+  for (const [color, shift] of channels) {
     channelCtx.globalCompositeOperation = "source-over";
     channelCtx.globalAlpha = 1;
     channelCtx.clearRect(0, 0, w, h);
@@ -154,13 +191,39 @@ function renderGlitch(): void {
     channelCtx.globalCompositeOperation = "multiply";
     channelCtx.fillStyle = color;
     channelCtx.fillRect(0, 0, w, h);
-
-    glitchCtx.globalCompositeOperation = i === 0 ? "source-over" : "lighter";
-    glitchCtx.drawImage(channelCanvas, shift, 0);
+    ctx.drawImage(channelCanvas, shift, 0);
   }
-  glitchCtx.globalCompositeOperation = "source-over";
+  ctx.globalCompositeOperation = "source-over";
+}
 
-  glitchAnimId = requestAnimationFrame(renderGlitch);
+function renderFx(): void {
+  if (!fxActive) return;
+  resizeFxCanvases();
+
+  const w = fxCanvas.width;
+  const h = fxCanvas.height;
+  if (w === 0 || h === 0) {
+    fxAnimId = requestAnimationFrame(renderFx);
+    return;
+  }
+
+  // A の上に B を fader alpha で重ねる（フェーダーで見えないデッキは描かない）
+  fxCtx.globalCompositeOperation = "source-over";
+  fxCtx.globalAlpha = 1;
+  if (faderValue < 1) {
+    fxCtx.drawImage(renderDeckLayer("a", w, h), 0, 0);
+  } else {
+    trailHasHistory.a = false;
+  }
+  if (faderValue > 0) {
+    fxCtx.globalAlpha = faderValue;
+    fxCtx.drawImage(renderDeckLayer("b", w, h), 0, 0);
+    fxCtx.globalAlpha = 1;
+  } else {
+    trailHasHistory.b = false;
+  }
+
+  fxAnimId = requestAnimationFrame(renderFx);
 }
 
 // コントローラ側の再生速度（TEMPO フェーダー）
@@ -222,8 +285,8 @@ channel.onmessage = (event) => {
       videos.b.style.opacity = String(message.value);
       faderValue = message.value;
       break;
-    case "glitch":
-      setGlitch(message.enabled, message.intensity);
+    case "fx":
+      setFx(message.enabled, message.amount);
       break;
     case "sync":
       applySync(message);
