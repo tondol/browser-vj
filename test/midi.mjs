@@ -256,6 +256,53 @@ await sleep(300);
 r = await rates();
 check("tempo center -> 1x", r.ctrl === 1 && !r.label.includes("%"), JSON.stringify(r));
 
+// --- 再生中のジョグ側面 → 一時的な速度変化（ピッチベンド） ---
+const beforeBend = await timeA();
+await midiReceive([0xb0, 0x21, 0x40 + 10]); // 順回転 10目盛り → +5%
+await sleep(80);
+r = await rates();
+check("ring jog bends faster while playing", r.ctrl === 1.05 && r.preview === 1.05, JSON.stringify(r));
+check("ring jog does not seek while playing", Math.abs((await timeA()) - beforeBend) < 0.5);
+await sleep(300);
+r = await rates();
+check("bend releases to 1x", r.ctrl === 1, JSON.stringify(r));
+
+await eq(0xb0, 0x00, 0x3fff); // TEMPO +16% の上にベンドを重ねる
+await midiReceive([0xb0, 0x21, 0x40 - 30]); // 逆回転 30目盛り（-15%）→ 上限の -10%
+await sleep(80);
+r = await rates();
+check("ring jog bends slower on top of tempo", r.ctrl === 1.044, JSON.stringify(r));
+await sleep(300);
+r = await rates();
+check("bend releases to tempo rate", r.ctrl === 1.16, JSON.stringify(r));
+await eq(0xb0, 0x00, 0x2000);
+
+// --- 再生中にジョグ天面を押さえると止まり、離すと再開する ---
+const pausedA = () => page.evaluate(() => document.getElementById("video-a").paused);
+await midiReceive([0x90, 0x36, 0x7f]);
+await sleep(200);
+check("jog touch pauses playing deck", await pausedA());
+const heldAt = await timeA();
+await sleep(300);
+check("stays paused while touched", Math.abs((await timeA()) - heldAt) < 0.001);
+await midiReceive([0x90, 0x36, 0x00]);
+await sleep(200);
+check("jog release resumes", !(await pausedA()));
+
+// 押さえている間に PLAY を押したら、離しても再開しない
+await midiReceive([0x90, 0x36, 0x7f]);
+await midiReceive([0x90, 0x0b, 0x7f]); // 再生
+await midiReceive([0x90, 0x0b, 0x7f]); // 停止
+await midiReceive([0x90, 0x36, 0x00]);
+await sleep(200);
+check("PLAY during touch wins over release", await pausedA());
+
+// 停止中に触れて離しても再生は始まらない
+await midiReceive([0x90, 0x36, 0x7f]);
+await midiReceive([0x90, 0x36, 0x00]);
+await sleep(200);
+check("jog touch while paused keeps paused", await pausedA());
+
 check("no JS errors", errors.length === 0, errors.join(" | "));
 
 await browser.close();

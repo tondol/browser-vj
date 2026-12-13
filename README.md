@@ -66,8 +66,9 @@ Pioneer DDJ-FLX4 を USB で繋ぐと、Web MIDI API 経由でフェーダー・
 | --- | --- |
 | クロスフェーダー | フェーダー（14bit 精度） |
 | ジョグ天面（左 / 右） | Deck A / B の再生位置を大きめに調整（1目盛り 20ms） |
-| ジョグ側面（左 / 右） | Deck A / B の再生位置を微調整（1目盛り 5ms） |
+| ジョグ側面（左 / 右） | 再生中は Deck A / B の再生速度を回している間だけ増減（最大 ±10%）、停止中は再生位置を微調整（1目盛り 5ms） |
 | SHIFT + ジョグ天面 | 再生位置を大きく移動（1目盛り 100ms） |
+| ジョグ天面に触れる（再生中） | 押さえている間だけ停止し、離すと再生を再開 |
 | PLAY/PAUSE（左 / 右） | Deck A / B 再生/停止（ボタンの LED も再生状態に連動） |
 | TEMPO（左 / 右） | Deck A / B の再生速度（±16%、中央で等速。デッキの時間表示に変化率を表示） |
 | EQ HI / MID / LOW（CH1 / CH2） | Deck A / B の R / G / B の強さ（左いっぱいで 0、中央で元の色、右いっぱいで 2 倍） |
@@ -84,6 +85,7 @@ Pioneer DDJ-FLX4 を USB で繋ぐと、Web MIDI API 経由でフェーダー・
 - 移動量の調整
   - [src/main.ts](src/main.ts) の `JOG_MS_PER_TICK`（天面・側面・サーチごとに設定）
   - TEMPO の可変幅は `TEMPO_RANGE`
+  - 再生中のジョグ側面の効き具合は `JOG_BEND_PER_TICK`・`JOG_BEND_MAX`・`JOG_BEND_RELEASE_MS`
 
 ## スマホでリモコン（デモサイトでは無効）
 

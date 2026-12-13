@@ -764,6 +764,7 @@ document.addEventListener("keydown", (event) => {
 
 // --- MIDI コントローラ（DDJ-FLX4） ---
 // クロスフェーダー → フェーダー、ジョグ → 再生位置の微調整、PLAY → 再生/停止
+// 再生中のジョグ側面 → 再生速度の一時的な増減
 
 // ジョグ1目盛りあたりの移動量（ms）
 // 天面は大きめの送り、側面は細かい合わせ込み、SHIFT + 天面はサーチとして粗く動かす
@@ -774,6 +775,13 @@ const JOG_MS_PER_TICK: Record<JogKind, number> = {
 };
 // ジョグは細かいメッセージが大量に届くので、溜めてからまとめてシークする
 const JOG_FLUSH_INTERVAL_MS = 50;
+// 再生中のジョグ側面はシークせず、回している間だけ再生速度を増減する（ピッチベンド）
+// JOG_FLUSH_INTERVAL_MS の間に届いた1目盛りあたりの速度変化
+const JOG_BEND_PER_TICK = 0.005;
+// ベンドの上限（±10%）
+const JOG_BEND_MAX = 0.1;
+// 回すのをやめてから元の速度に戻すまでの時間
+const JOG_BEND_RELEASE_MS = 150;
 
 // EQ ノブ HI / MID / LOW → R / G / B のゲイン
 const EQ_BAND_TO_CHANNEL: Record<EqBand, keyof RgbGain> = { hi: "r", mid: "g", low: "b" };
@@ -820,15 +828,50 @@ function cfxToFxAmount(value: number): number {
 
 const midiButton = $<HTMLButtonElement>("btn-midi");
 const pendingJogMs: Record<DeckId, number> = { a: 0, b: 0 };
+const pendingBendTicks: Record<DeckId, number> = { a: 0, b: 0 };
 let jogFlushTimer: number | null = null;
+// TEMPO フェーダーで決めた速度と、ジョグ側面によるベンド量
+const tempoRates: Record<DeckId, number> = { a: 1, b: 1 };
+const jogBends: Record<DeckId, number> = { a: 0, b: 0 };
+const jogBendReleaseTimers: Record<DeckId, number | null> = { a: null, b: null };
+// 再生中にジョグ天面を押さえて止めたデッキ（離したら再生を再開する）
+const heldByJogTouch: Record<DeckId, boolean> = { a: false, b: false };
+
+function deckById(id: DeckId): Deck {
+  return id === "a" ? deckA : deckB;
+}
+
+function applyRate(id: DeckId): void {
+  const rate = tempoRates[id] * (1 + jogBends[id]);
+  setRate(deckById(id), Math.round(rate * 1000) / 1000);
+}
+
+function bendJog(id: DeckId, ticks: number): void {
+  const bend = Math.min(Math.max(ticks * JOG_BEND_PER_TICK, -JOG_BEND_MAX), JOG_BEND_MAX);
+  jogBends[id] = bend;
+  applyRate(id);
+  const timer = jogBendReleaseTimers[id];
+  if (timer !== null) clearTimeout(timer);
+  jogBendReleaseTimers[id] = window.setTimeout(() => {
+    jogBendReleaseTimers[id] = null;
+    jogBends[id] = 0;
+    applyRate(id);
+  }, JOG_BEND_RELEASE_MS);
+}
 
 function flushJog(): void {
   jogFlushTimer = null;
   for (const deck of decks) {
     const ms = pendingJogMs[deck.id];
-    if (ms === 0) continue;
-    pendingJogMs[deck.id] = 0;
-    nudge(deck, ms);
+    if (ms !== 0) {
+      pendingJogMs[deck.id] = 0;
+      nudge(deck, ms);
+    }
+    const ticks = pendingBendTicks[deck.id];
+    if (ticks !== 0) {
+      pendingBendTicks[deck.id] = 0;
+      bendJog(deck.id, ticks);
+    }
   }
 }
 
@@ -843,13 +886,35 @@ const MIDI_STATE_LABELS: Record<MidiState, string> = {
 const midi = createMidiController({
   onCrossfader: (value) => setFader(value),
   onJog: (deckId, ticks, kind) => {
-    pendingJogMs[deckId] += ticks * JOG_MS_PER_TICK[kind];
+    if (kind === "ring" && deckById(deckId).playing) {
+      pendingBendTicks[deckId] += ticks;
+    } else {
+      pendingJogMs[deckId] += ticks * JOG_MS_PER_TICK[kind];
+    }
     jogFlushTimer ??= window.setTimeout(flushJog, JOG_FLUSH_INTERVAL_MS);
   },
-  onPlay: (deckId) => togglePlay(deckId === "a" ? deckA : deckB),
+  onPlay: (deckId) => {
+    // 押さえている間に PLAY を押したら、その操作を優先して離しても再開しない
+    heldByJogTouch[deckId] = false;
+    togglePlay(deckById(deckId));
+  },
+  onJogTouch: (deckId, touched) => {
+    const deck = deckById(deckId);
+    if (touched) {
+      if (!deck.playing) return;
+      heldByJogTouch[deckId] = true;
+      stopPlayback(deck);
+    } else if (heldByJogTouch[deckId]) {
+      heldByJogTouch[deckId] = false;
+      if (!deck.playing) togglePlay(deck);
+    }
+  },
   onEq: (deckId, band, value) => setColorGain(deckId, EQ_BAND_TO_CHANNEL[band], eqKnobToGain(value)),
   onVolume: (deckId, value) => setDeckLevel(deckId, volumeToLevel(value)),
-  onTempo: (deckId, value) => setRate(deckId === "a" ? deckA : deckB, tempoToRate(value)),
+  onTempo: (deckId, value) => {
+    tempoRates[deckId] = tempoToRate(value);
+    applyRate(deckId);
+  },
   onCfx: (deckId, value) => setFxAmount(deckId, cfxToFxAmount(value)),
   onStateChange: (state, deviceName) => {
     midiButton.textContent =

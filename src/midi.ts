@@ -35,6 +35,9 @@ const CC_VOLUME_MSB = 0x13;
 const CC_VOLUME_LSB = 0x33;
 
 const NOTE_PLAY = 0x0b;
+// ジョグ天面のタッチ（SHIFT 押下中は別の番号で届く）
+const NOTE_JOG_TOUCH = 0x36;
+const NOTE_JOG_TOUCH_SHIFT = 0x67;
 
 // ジョグは相対値で 64 が停止、64 より大きいと順回転・小さいと逆回転
 const JOG_CENTER = 64;
@@ -54,6 +57,8 @@ export interface MidiHandlers {
   // ticks は回転量（正で順方向）、kind は回した場所
   onJog(deck: DeckId, ticks: number, kind: JogKind): void;
   onPlay(deck: DeckId): void;
+  // ジョグ天面に触れたら true、離したら false
+  onJogTouch(deck: DeckId, touched: boolean): void;
   // 0 = 左いっぱい、0.5 = 中央、1 = 右いっぱい
   onEq(deck: DeckId, band: EqBand, value: number): void;
   // 0 = 下いっぱい、1 = 上いっぱい
@@ -160,9 +165,14 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
     }
 
     const noteDeck = NOTE_STATUS_TO_DECK[status];
+    if (!noteDeck) return;
     // ボタンは押下で 0x7F、離すと 0x00 が届くので押下だけ拾う
-    if (noteDeck && number === NOTE_PLAY && value > 0) {
+    if (number === NOTE_PLAY && value > 0) {
       handlers.onPlay(noteDeck);
+    }
+    // タッチは触れた・離したの両方を拾う
+    if (number === NOTE_JOG_TOUCH || number === NOTE_JOG_TOUCH_SHIFT) {
+      handlers.onJogTouch(noteDeck, value > 0);
     }
   }
 
