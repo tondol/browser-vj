@@ -1,5 +1,9 @@
 import { CHANNEL_NAME, type DeckId, type DeckStatus, type VjMessage } from "./protocol";
 import { Library, type LibraryEntry } from "./library";
+import { createMidiController, type EqBand, type JogKind, type MidiState } from "./midi";
+import { BUILTIN_MAPPINGS, loadUserMappings } from "./midi-mapping";
+import { createMidiEditor } from "./midi-editor";
+import { colorFilterCss, createColorFilters, NEUTRAL_GAIN, type RgbGain } from "./color";
 
 const NUDGE_FINE_MS = 100;
 const NUDGE_COARSE_MS = 1000;
@@ -25,6 +29,16 @@ interface Deck {
   fileName: string;
   playing: boolean;
   loop: boolean;
+  ab: AbLoop;
+  abButtons: { in: HTMLButtonElement; out: HTMLButtonElement; reloop: HTMLButtonElement };
+  abRegion: HTMLElement;
+}
+
+// AB ループの区間（秒）、looping は区間内を繰り返している最中か
+interface AbLoop {
+  in: number | null;
+  out: number | null;
+  looping: boolean;
 }
 
 function createDeck(id: DeckId): Deck {
@@ -39,7 +53,19 @@ function createDeck(id: DeckId): Deck {
     fileName: "",
     playing: false,
     loop: true,
+    ab: { in: null, out: null, looping: false },
+    abButtons: {
+      in: $(`btn-ab-in-${id}`),
+      out: $(`btn-ab-out-${id}`),
+      reloop: $(`btn-ab-reloop-${id}`),
+    },
+    abRegion: $(`ab-region-${id}`),
   };
+  deck.abButtons.in.addEventListener("click", () => setAbIn(deck));
+  deck.abButtons.out.addEventListener("click", () => setAbOut(deck));
+  deck.abButtons.reloop.addEventListener("click", () => toggleAbLoop(deck));
+  // rAF が止まる裏タブでも区間の終わりで折り返せるようにする
+  deck.video.addEventListener("timeupdate", () => checkAbLoop(deck));
   // ループオフで終端に達したら停止状態に落とす
   deck.video.addEventListener("ended", () => {
     if (deck.playing) {
@@ -100,6 +126,9 @@ function loadFile(deck: Deck, file: File): void {
   deck.playButton.disabled = false;
   previewVideos[deck.id].src = deck.url;
   post({ type: "load", deck: deck.id, url: deck.url, name: file.name });
+  // 前の動画の区間は意味を持たないので捨てる
+  deck.ab = { in: null, out: null, looping: false };
+  renderAbLoop(deck);
   startPlayback(deck);
   if (oldUrl) {
     // ミラー側が新しいURLへ切り替えるまでの猶予をとってから解放する
@@ -128,8 +157,83 @@ function seekTo(deck: Deck, time: number): void {
   post({ type: "seek", deck: deck.id, time: clamped });
 }
 
+function setRate(deck: Deck, rate: number): void {
+  if (deck.video.playbackRate === rate) return;
+  // src 差し替え時の load で playbackRate は defaultPlaybackRate に戻るので両方設定する
+  deck.video.defaultPlaybackRate = rate;
+  deck.video.playbackRate = rate;
+  previewVideos[deck.id].defaultPlaybackRate = rate;
+  previewVideos[deck.id].playbackRate = rate;
+  post({ type: "rate", deck: deck.id, value: rate });
+}
+
 function nudge(deck: Deck, ms: number): void {
   seekTo(deck, deck.video.currentTime + ms / 1000);
+}
+
+// --- AB ループ ---
+// IN で開始点、OUT で終了点を置くとすぐ開始点へ戻って区間を繰り返す
+// RELOOP は繰り返し中なら抜け、抜けていれば開始点へ戻って繰り返しを再開する
+// 出力ウィンドウへは seek を送るだけで、折り返しの判断はコントローラが行う
+
+// これより短い区間は作らない（押し間違いで OUT を連打したときの暴走よけ）
+const AB_MIN_LENGTH_SEC = 0.05;
+
+function setAbIn(deck: Deck): void {
+  if (!deck.url) return;
+  // 新しい開始点を置いたら終了点は置き直す
+  deck.ab = { in: deck.video.currentTime, out: null, looping: false };
+  renderAbLoop(deck);
+}
+
+function setAbOut(deck: Deck): void {
+  const start = deck.ab.in;
+  if (!deck.url || start === null) return;
+  const end = deck.video.currentTime;
+  if (end - start < AB_MIN_LENGTH_SEC) return;
+  deck.ab = { in: start, out: end, looping: true };
+  seekTo(deck, start);
+  renderAbLoop(deck);
+}
+
+function toggleAbLoop(deck: Deck): void {
+  const { in: start, out: end } = deck.ab;
+  if (start === null || end === null) return;
+  deck.ab.looping = !deck.ab.looping;
+  if (deck.ab.looping) seekTo(deck, start);
+  renderAbLoop(deck);
+}
+
+// 再生中に終了点を越えたら開始点へ戻す
+// 停止中はジョグで終了点の先を見られるよう折り返さない（再生を始めたら戻る）
+function checkAbLoop(deck: Deck): void {
+  const { in: start, out: end, looping } = deck.ab;
+  if (!looping || !deck.playing || start === null || end === null) return;
+  if (deck.video.currentTime >= end) seekTo(deck, start);
+}
+
+function renderAbLoop(deck: Deck): void {
+  const { in: start, out: end, looping } = deck.ab;
+  const buttons = deck.abButtons;
+  buttons.in.disabled = !deck.url;
+  buttons.out.disabled = start === null;
+  buttons.reloop.disabled = end === null;
+  buttons.in.classList.toggle("set", start !== null);
+  buttons.out.classList.toggle("set", end !== null);
+  buttons.reloop.classList.toggle("looping", looping);
+  buttons.reloop.textContent = looping ? "EXIT" : "RELOOP";
+
+  const duration = deck.video.duration;
+  const region = deck.abRegion;
+  region.hidden = start === null || !duration;
+  if (start !== null && duration) {
+    // 終了点が未定のうちは開始点の位置に細い印だけ出す
+    region.style.setProperty("--ab-start", String(start / duration));
+    region.style.setProperty("--ab-length", String(end === null ? 0 : (end - start) / duration));
+    region.style.minWidth = end === null ? "2px" : "";
+    region.classList.toggle("inactive", !looping);
+  }
+  updateMidiLeds();
 }
 
 // --- フェーダー (0 = A, 1 = B) ---
@@ -152,6 +256,93 @@ faderInput.addEventListener("input", () =>
   setFader(Number(faderInput.value) / 1000, false),
 );
 faderInput.addEventListener("change", () => faderInput.blur());
+
+// --- エフェクト（グリッチ・残像） ---
+
+// 量はデッキごとに -1〜1（正でグリッチ、負で残像、0 でなし）、有効チェックは全体の ON/OFF
+
+const fxCheckbox = $<HTMLInputElement>("fx-enabled");
+const fxSliders: Record<DeckId, HTMLInputElement> = {
+  a: $("fx-amount-a"),
+  b: $("fx-amount-b"),
+};
+const fxLabels: Record<DeckId, HTMLOutputElement> = {
+  a: $("fx-value-a"),
+  b: $("fx-value-b"),
+};
+let fxEnabled = true;
+const fxAmount: Record<DeckId, number> = { a: 0, b: 0 };
+
+function sendFx(): void {
+  post({ type: "fx", enabled: fxEnabled, amount: { ...fxAmount } });
+}
+
+function setFxEnabled(value: boolean): void {
+  fxEnabled = value;
+  fxCheckbox.checked = value;
+  sendFx();
+}
+
+function formatFx(amount: number): string {
+  const percent = Math.round(Math.abs(amount) * 100);
+  if (percent === 0) return "";
+  return `${amount > 0 ? "グリッチ" : "残像"} ${percent}%`;
+}
+
+function setFxAmount(deckId: DeckId, value: number, updateInput = true): void {
+  const amount = Math.min(Math.max(value, -1), 1);
+  fxAmount[deckId] = amount;
+  if (updateInput) fxSliders[deckId].value = String(Math.round(amount * 1000));
+  fxLabels[deckId].textContent = formatFx(amount);
+  sendFx();
+}
+
+fxCheckbox.addEventListener("change", () => {
+  setFxEnabled(fxCheckbox.checked);
+  fxCheckbox.blur();
+});
+for (const deckId of ["a", "b"] as const) {
+  const slider = fxSliders[deckId];
+  slider.addEventListener("input", () => setFxAmount(deckId, Number(slider.value) / 1000, false));
+  slider.addEventListener("change", () => slider.blur());
+}
+
+// --- RGB ゲイン（デッキごとの色の強さ）と明るさ ---
+// 明るさ（0 でブラックアウト）は RGB ゲインに掛け合わせて1つのフィルタで処理する
+
+const colorGains: Record<DeckId, RgbGain> = { a: { ...NEUTRAL_GAIN }, b: { ...NEUTRAL_GAIN } };
+const deckLevels: Record<DeckId, number> = { a: 1, b: 1 };
+const updateColorFilter = createColorFilters();
+
+function effectiveGain(deckId: DeckId): RgbGain {
+  const gain = colorGains[deckId];
+  const level = deckLevels[deckId];
+  return { r: gain.r * level, g: gain.g * level, b: gain.b * level };
+}
+
+function sendColor(deckId: DeckId): void {
+  post({ type: "color", deck: deckId, ...effectiveGain(deckId) });
+}
+
+function applyColor(deckId: DeckId): void {
+  const gain = effectiveGain(deckId);
+  updateColorFilter(deckId, gain);
+  previewVideos[deckId].style.filter = colorFilterCss(deckId, gain);
+  sendColor(deckId);
+}
+
+function setColorGain(deckId: DeckId, channel: keyof RgbGain, value: number): void {
+  const gain = colorGains[deckId];
+  if (gain[channel] === value) return;
+  gain[channel] = value;
+  applyColor(deckId);
+}
+
+function setDeckLevel(deckId: DeckId, value: number): void {
+  if (deckLevels[deckId] === value) return;
+  deckLevels[deckId] = value;
+  applyColor(deckId);
+}
 
 // --- ファイル選択 ---
 
@@ -275,6 +466,8 @@ function averageBrightness(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElem
 function entryTile(entry: LibraryEntry): HTMLLIElement {
   const li = document.createElement("li");
   li.className = "entry-tile";
+  li.dataset.id = String(entry.id);
+  li.classList.toggle("selected", entry.id === selectedEntryId);
 
   const thumb = document.createElement("div");
   thumb.className = "entry-thumb";
@@ -325,7 +518,47 @@ function loadFromLibrary(entry: LibraryEntry, deck: Deck): void {
   loadFile(deck, entry.file);
 }
 
+// MIDI のブラウズエンコーダで選んでいるエントリ（LOAD ボタンで読み込む対象）
+let selectedEntryId: number | null = null;
+
+// 表示順で steps だけ選択を動かす（端で止まる）
+// 未選択なら回した向きの端から選び始める
+function moveLibrarySelection(steps: number): void {
+  const entries = library.list();
+  if (entries.length === 0) return;
+  const current = entries.findIndex((e) => e.id === selectedEntryId);
+  const next =
+    current === -1
+      ? steps > 0 ? 0 : entries.length - 1
+      : Math.min(Math.max(current + steps, 0), entries.length - 1);
+  selectedEntryId = entries[next]!.id;
+  for (const li of libraryList.children) {
+    const selected = (li as HTMLElement).dataset.id === String(selectedEntryId);
+    li.classList.toggle("selected", selected);
+    if (selected) scrollEntryIntoView(li as HTMLElement);
+  }
+}
+
+// 上部に sticky で固定したデッキエリアの裏に隠れないよう、その下端を可視範囲の上端として扱う
+// scrollIntoView は viewport 上端に合わせるため上方向の移動でデッキエリアに隠れてしまう
+function scrollEntryIntoView(li: HTMLElement): void {
+  const margin = 8;
+  const stickyBottom = document.querySelector("main")?.getBoundingClientRect().bottom ?? 0;
+  const rect = li.getBoundingClientRect();
+  if (rect.top < stickyBottom) {
+    window.scrollBy({ top: rect.top - stickyBottom - margin });
+  } else if (rect.bottom > window.innerHeight) {
+    window.scrollBy({ top: rect.bottom - window.innerHeight + margin });
+  }
+}
+
+function selectedEntry(): LibraryEntry | undefined {
+  return library.list().find((e) => e.id === selectedEntryId);
+}
+
 function renderLibrary(): void {
+  // 削除・クリアで選択中のエントリが消えたら選択を外す
+  if (selectedEntryId !== null && !selectedEntry()) selectedEntryId = null;
   libraryList.replaceChildren(...library.list().map(entryTile));
   // スマホリモコンが繋がっていれば一覧を同期する（追加・削除・クリアに追従）。
   sendLibraryList();
@@ -525,6 +758,7 @@ function syncPreview(): void {
     if (Math.abs(pv.currentTime - deck.video.currentTime) > 0.1) {
       pv.currentTime = deck.video.currentTime;
     }
+    if (pv.playbackRate !== deck.video.playbackRate) pv.playbackRate = deck.video.playbackRate;
     if (deck.playing && pv.paused) void pv.play();
     if (!deck.playing && !pv.paused) pv.pause();
   }
@@ -541,10 +775,13 @@ channel.onmessage = (event) => {
     if (!deck.url) continue;
     post({ type: "load", deck: deck.id, url: deck.url, name: deck.fileName });
     post({ type: "loop", deck: deck.id, value: deck.loop });
+    post({ type: "rate", deck: deck.id, value: deck.video.playbackRate });
     post({ type: "seek", deck: deck.id, time: deck.video.currentTime });
     post({ type: deck.playing ? "play" : "pause", deck: deck.id });
   }
   post({ type: "fader", value: faderPosition });
+  sendFx();
+  for (const deck of decks) sendColor(deck.id);
 };
 
 setInterval(() => {
@@ -556,6 +793,7 @@ setInterval(() => {
       time: deck.video.currentTime,
       playing: deck.playing,
       sentAt: Date.now(),
+      rate: deck.video.playbackRate,
     });
   }
   // 再生中はスマホ側の進捗バーを動かすため、状態変化が無くても定期的に送る。
@@ -571,10 +809,19 @@ function formatTime(time: number): string {
   return `${minutes}:${seconds.toFixed(3).padStart(6, "0")}`;
 }
 
+// 等速のときは表示しない
+function formatRate(rate: number): string {
+  if (rate === 1) return "";
+  const percent = (rate - 1) * 100;
+  return ` (${percent > 0 ? "+" : ""}${percent.toFixed(1)}%)`;
+}
+
 function tick(): void {
   for (const deck of decks) {
     const { video } = deck;
-    deck.timeLabel.textContent = `${formatTime(video.currentTime)} / ${formatTime(video.duration)}`;
+    checkAbLoop(deck);
+    deck.timeLabel.textContent =
+      `${formatTime(video.currentTime)} / ${formatTime(video.duration)}` + formatRate(video.playbackRate);
     if (deck.url && video.duration && document.activeElement !== deck.seekBar) {
       deck.seekBar.value = String(Math.round((video.currentTime / video.duration) * 1000));
     }
@@ -631,6 +878,9 @@ function handleHotkey(code: string, shiftKey: boolean): boolean {
     case "KeyP":
       nudge(deckB, nudgeMs);
       break;
+    case "KeyG":
+      setFxEnabled(!fxEnabled);
+      break;
     default:
       return false;
   }
@@ -644,8 +894,209 @@ document.addEventListener("keydown", (event) => {
   ) {
     return;
   }
+  // MIDI 割り当ての編集中はキー操作をデッキに流さない
+  if ($<HTMLDialogElement>("midi-dialog").open) return;
   if (handleHotkey(event.code, event.shiftKey)) event.preventDefault();
 });
+
+// --- MIDI コントローラ ---
+// 機種ごとの割り当ては src/midi-mapping.ts（組み込みは DDJ-FLX4）
+// クロスフェーダー → フェーダー、ジョグ → 再生位置の微調整、PLAY → 再生/停止
+// 再生中のジョグ側面 → 再生速度の一時的な増減
+
+// ジョグ1目盛りあたりの移動量（ms）
+// 天面は大きめの送り、側面は細かい合わせ込み、SHIFT + 天面はサーチとして粗く動かす
+const JOG_MS_PER_TICK: Record<JogKind, number> = {
+  platter: 20,
+  ring: 5,
+  search: 100,
+};
+// ジョグは細かいメッセージが大量に届くので、溜めてからまとめてシークする
+const JOG_FLUSH_INTERVAL_MS = 50;
+// 再生中のジョグ側面はシークせず、回している間だけ再生速度を増減する（ピッチベンド）
+// JOG_FLUSH_INTERVAL_MS の間に届いた1目盛りあたりの速度変化
+const JOG_BEND_PER_TICK = 0.005;
+// ベンドの上限（±10%）
+const JOG_BEND_MAX = 0.1;
+// 回すのをやめてから元の速度に戻すまでの時間
+const JOG_BEND_RELEASE_MS = 150;
+
+// EQ ノブ HI / MID / LOW → R / G / B のゲイン
+const EQ_BAND_TO_CHANNEL: Record<EqBand, keyof RgbGain> = { hi: "r", mid: "g", low: "b" };
+// ノブの中央付近はクリック位置のばらつきを吸収して元の色に戻す
+const EQ_CENTER_DEAD_ZONE = 0.03;
+
+// 左いっぱいで 0（その色を消す）、中央で 1、右いっぱいで 2（倍）
+function eqKnobToGain(value: number): number {
+  if (Math.abs(value - 0.5) <= EQ_CENTER_DEAD_ZONE) return 1;
+  return Math.round(value * 200) / 100;
+}
+
+// TEMPO フェーダーの可変幅（±16%）
+const TEMPO_RANGE = 0.16;
+// 中央のクリック位置付近は等速に戻す
+const TEMPO_CENTER_DEAD_ZONE = 0.01;
+
+// value は 0〜1（0.5 が中央）で、大きいほど速くする
+function tempoToRate(value: number): number {
+  const offset = (value - 0.5) * 2;
+  if (Math.abs(offset) <= TEMPO_CENTER_DEAD_ZONE * 2) return 1;
+  return Math.round((1 + offset * TEMPO_RANGE) * 1000) / 1000;
+}
+
+// チャンネルフェーダーの上端付近は元の明るさとみなし、フィルタを外せるようにする
+const VOLUME_TOP_DEAD_ZONE = 0.02;
+
+// 下いっぱいで 0（ブラックアウト）、上いっぱいで 1
+function volumeToLevel(value: number): number {
+  if (value >= 1 - VOLUME_TOP_DEAD_ZONE) return 1;
+  return Math.round(value * 100) / 100;
+}
+
+// CFX ノブの中央付近はクリック位置のばらつきを吸収してエフェクトを切る
+const CFX_CENTER_DEAD_ZONE = 0.03;
+
+// 中央で 0（エフェクトなし）、右（HI 側）いっぱいで 1（グリッチ）、左（LOW 側）いっぱいで -1（残像）
+function cfxToFxAmount(value: number): number {
+  const offset = Math.abs(value - 0.5);
+  if (offset <= CFX_CENTER_DEAD_ZONE) return 0;
+  const ratio = (offset - CFX_CENTER_DEAD_ZONE) / (0.5 - CFX_CENTER_DEAD_ZONE);
+  return Math.sign(value - 0.5) * Math.min(Math.round(ratio * 100) / 100, 1);
+}
+
+const midiButton = $<HTMLButtonElement>("btn-midi");
+const pendingJogMs: Record<DeckId, number> = { a: 0, b: 0 };
+const pendingBendTicks: Record<DeckId, number> = { a: 0, b: 0 };
+let jogFlushTimer: number | null = null;
+// TEMPO フェーダーで決めた速度と、ジョグ側面によるベンド量
+const tempoRates: Record<DeckId, number> = { a: 1, b: 1 };
+const jogBends: Record<DeckId, number> = { a: 0, b: 0 };
+const jogBendReleaseTimers: Record<DeckId, number | null> = { a: null, b: null };
+// 再生中にジョグ天面を押さえて止めたデッキ（離したら再生を再開する）
+const heldByJogTouch: Record<DeckId, boolean> = { a: false, b: false };
+
+function deckById(id: DeckId): Deck {
+  return id === "a" ? deckA : deckB;
+}
+
+function applyRate(id: DeckId): void {
+  const rate = tempoRates[id] * (1 + jogBends[id]);
+  setRate(deckById(id), Math.round(rate * 1000) / 1000);
+}
+
+function bendJog(id: DeckId, ticks: number): void {
+  const bend = Math.min(Math.max(ticks * JOG_BEND_PER_TICK, -JOG_BEND_MAX), JOG_BEND_MAX);
+  jogBends[id] = bend;
+  applyRate(id);
+  const timer = jogBendReleaseTimers[id];
+  if (timer !== null) clearTimeout(timer);
+  jogBendReleaseTimers[id] = window.setTimeout(() => {
+    jogBendReleaseTimers[id] = null;
+    jogBends[id] = 0;
+    applyRate(id);
+  }, JOG_BEND_RELEASE_MS);
+}
+
+function flushJog(): void {
+  jogFlushTimer = null;
+  for (const deck of decks) {
+    const ms = pendingJogMs[deck.id];
+    if (ms !== 0) {
+      pendingJogMs[deck.id] = 0;
+      nudge(deck, ms);
+    }
+    const ticks = pendingBendTicks[deck.id];
+    if (ticks !== 0) {
+      pendingBendTicks[deck.id] = 0;
+      bendJog(deck.id, ticks);
+    }
+  }
+}
+
+const MIDI_STATE_LABELS: Record<MidiState, string> = {
+  unsupported: "MIDI 非対応",
+  idle: "MIDI 接続",
+  denied: "MIDI 拒否",
+  "not-found": "MIDI 未検出",
+  connected: "MIDI",
+};
+
+// 割り当てはユーザーが作ったものを組み込みより優先する
+const userMappings = loadUserMappings();
+
+const midi = createMidiController({
+  onCrossfader: (value) => setFader(value),
+  onJog: (deckId, ticks, kind) => {
+    if (kind === "ring" && deckById(deckId).playing) {
+      pendingBendTicks[deckId] += ticks;
+    } else {
+      pendingJogMs[deckId] += ticks * JOG_MS_PER_TICK[kind];
+    }
+    jogFlushTimer ??= window.setTimeout(flushJog, JOG_FLUSH_INTERVAL_MS);
+  },
+  onPlay: (deckId) => {
+    // 押さえている間に PLAY を押したら、その操作を優先して離しても再開しない
+    heldByJogTouch[deckId] = false;
+    togglePlay(deckById(deckId));
+  },
+  onLoopIn: (deckId) => setAbIn(deckById(deckId)),
+  onLoopOut: (deckId) => setAbOut(deckById(deckId)),
+  onReloop: (deckId) => toggleAbLoop(deckById(deckId)),
+  onJogTouch: (deckId, touched) => {
+    const deck = deckById(deckId);
+    if (touched) {
+      if (!deck.playing) return;
+      heldByJogTouch[deckId] = true;
+      stopPlayback(deck);
+    } else if (heldByJogTouch[deckId]) {
+      heldByJogTouch[deckId] = false;
+      if (!deck.playing) togglePlay(deck);
+    }
+  },
+  onEq: (deckId, band, value) => setColorGain(deckId, EQ_BAND_TO_CHANNEL[band], eqKnobToGain(value)),
+  onVolume: (deckId, value) => setDeckLevel(deckId, volumeToLevel(value)),
+  onTempo: (deckId, value) => {
+    tempoRates[deckId] = tempoToRate(value);
+    applyRate(deckId);
+  },
+  onCfx: (deckId, value) => setFxAmount(deckId, cfxToFxAmount(value)),
+  onBrowse: (steps) => moveLibrarySelection(steps),
+  onLoad: (deckId) => {
+    const entry = selectedEntry();
+    if (entry) loadFromLibrary(entry, deckById(deckId));
+  },
+  onStateChange: (state, deviceName) => {
+    midiButton.textContent =
+      state === "connected" ? `MIDI: ${deviceName}` : MIDI_STATE_LABELS[state];
+    midiButton.classList.toggle("connected", state === "connected");
+    midiButton.disabled = state === "unsupported";
+    if (state === "connected") updateMidiLeds();
+  },
+}, [...userMappings, ...BUILTIN_MAPPINGS]);
+
+midiButton.addEventListener("click", () => void midi.connect());
+
+const midiEditor = createMidiEditor(midi, userMappings);
+$("btn-midi-mapping").addEventListener("click", () => midiEditor.open());
+
+// AB ループ中は実機と同じく IN / OUT の LED を点滅させる
+const AB_LED_BLINK_MS = 500;
+let abLedBlinkOn = true;
+
+function updateMidiLeds(): void {
+  for (const deck of decks) {
+    const { in: start, out: end, looping } = deck.ab;
+    midi.setLed(deck.id, "play", deck.playing);
+    midi.setLed(deck.id, "loopIn", looping ? abLedBlinkOn : start !== null);
+    midi.setLed(deck.id, "loopOut", looping ? abLedBlinkOn : end !== null);
+    midi.setLed(deck.id, "reloop", looping);
+  }
+}
+
+setInterval(() => {
+  abLedBlinkOn = !abLedBlinkOn;
+  if (decks.some((deck) => deck.ab.looping)) updateMidiLeds();
+}, AB_LED_BLINK_MS);
 
 setFader(0);
 
@@ -678,6 +1129,7 @@ function deckStatus(deck: Deck): DeckStatus {
 }
 
 function sendStatus(): void {
+  updateMidiLeds();
   sendRemote({
     type: "status",
     fader: faderPosition,

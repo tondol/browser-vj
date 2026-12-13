@@ -26,6 +26,8 @@
     <header>
       <h1>browser-vj</h1>
       <div class="header-buttons">
+        <button id="btn-midi" title="MIDI コントローラに接続">MIDI 接続</button>
+        <button id="btn-midi-mapping" title="MIDI コントローラの割り当てを編集">MIDI 割り当て</button>
         <button id="btn-output">出力ウィンドウ</button>
         <button id="btn-help" title="使い方">？</button>
       </div>
@@ -42,11 +44,19 @@
           <span class="deck-name" id="name-a">（未ロード）</span>
           <span class="deck-time" id="time-a">-:--.--- / -:--.---</span>
         </div>
-        <input type="range" id="seek-a" min="0" max="1000" value="0" disabled />
+        <div class="seek-wrap">
+          <input type="range" id="seek-a" min="0" max="1000" value="0" disabled />
+          <div class="ab-region" id="ab-region-a" hidden></div>
+        </div>
         <div class="deck-controls">
           <button id="btn-load-a">ファイルを開く</button>
           <button id="btn-play-a" disabled>再生</button>
           <label class="loop-label"><input type="checkbox" id="loop-a" checked />ループ</label>
+          <span class="ab-group">
+            <button id="btn-ab-in-a" title="ABループの開始点（A）を今の位置に置く" disabled>IN</button>
+            <button id="btn-ab-out-a" title="ABループの終了点（B）を今の位置に置いてループ開始" disabled>OUT</button>
+            <button id="btn-ab-reloop-a" title="ABループの解除 / 再開" disabled>RELOOP</button>
+          </span>
           <span class="nudge-group">
             <button class="nudge" data-deck="a" data-ms="-1000">-1s</button>
             <button class="nudge" data-deck="a" data-ms="-100">-100ms</button>
@@ -65,6 +75,26 @@
         <div class="fader-labels"><span>A</span><span>B</span></div>
         <input type="range" id="fader" min="0" max="1000" value="0" />
         <output id="fader-value">A 100%</output>
+        <h2 class="section-gap">FX</h2>
+        <div class="fx-controls">
+          <div class="fx-sliders">
+            <div class="fx-col">
+              <span>A</span>
+              <input type="range" id="fx-amount-a" min="-1000" max="1000" value="0" />
+              <output id="fx-value-a"></output>
+            </div>
+            <div class="fx-center">
+              <span>↑ グリッチ</span>
+              <label class="loop-label"><input type="checkbox" id="fx-enabled" checked />有効</label>
+              <span>↓ 残像</span>
+            </div>
+            <div class="fx-col">
+              <span>B</span>
+              <input type="range" id="fx-amount-b" min="-1000" max="1000" value="0" />
+              <output id="fx-value-b"></output>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section class="deck" id="deck-b">
@@ -74,11 +104,19 @@
           <span class="deck-name" id="name-b">（未ロード）</span>
           <span class="deck-time" id="time-b">-:--.--- / -:--.---</span>
         </div>
-        <input type="range" id="seek-b" min="0" max="1000" value="0" disabled />
+        <div class="seek-wrap">
+          <input type="range" id="seek-b" min="0" max="1000" value="0" disabled />
+          <div class="ab-region" id="ab-region-b" hidden></div>
+        </div>
         <div class="deck-controls">
           <button id="btn-load-b">ファイルを開く</button>
           <button id="btn-play-b" disabled>再生</button>
           <label class="loop-label"><input type="checkbox" id="loop-b" checked />ループ</label>
+          <span class="ab-group">
+            <button id="btn-ab-in-b" title="ABループの開始点（A）を今の位置に置く" disabled>IN</button>
+            <button id="btn-ab-out-b" title="ABループの終了点（B）を今の位置に置いてループ開始" disabled>OUT</button>
+            <button id="btn-ab-reloop-b" title="ABループの解除 / 再開" disabled>RELOOP</button>
+          </span>
           <span class="nudge-group">
             <button class="nudge" data-deck="b" data-ms="-1000">-1s</button>
             <button class="nudge" data-deck="b" data-ms="-100">-100ms</button>
@@ -118,6 +156,7 @@
       <ul>
         <li>「出力ウィンドウ」を開き、プロジェクタ等の画面へ移動してダブルクリックで最大化する</li>
         <li>フェーダーでA/Bをクロスフェード。合成結果はフェーダー上のプレビューで確認できる</li>
+        <li>各デッキの IN / OUT で AB ループ。OUT を押すと IN の位置へ戻って区間を繰り返し、EXIT で抜ける（RELOOP で再開）</li>
       </ul>
 
       <h3>ホットキー</h3>
@@ -128,8 +167,29 @@
         <tr><td>L</td><td>Deck B 再生/停止</td></tr>
         <tr><td>Q / W</td><td>Deck A 位置 -100ms / +100ms（Shiftで±1s）</td></tr>
         <tr><td>O / P</td><td>Deck B 位置 -100ms / +100ms（Shiftで±1s）</td></tr>
+        <tr><td>G</td><td>FX（グリッチ・残像）ON/OFF（量はデッキごとにスライダーで設定）</td></tr>
       </table>
       <p class="help-note">ホットキーは出力ウィンドウにフォーカスがあるときも有効。</p>
+
+      <h3>MIDI コントローラ（DDJ-FLX4）</h3>
+      <table>
+        <tr><td>クロスフェーダー</td><td>フェーダー</td></tr>
+        <tr><td>ジョグ天面（左 / 右）</td><td>Deck A / B の位置を大きめに調整（1目盛り 20ms）</td></tr>
+        <tr><td>ジョグ側面（左 / 右）</td><td>再生中は Deck A / B の速度を回している間だけ増減（最大 ±10%）、停止中は位置を微調整（1目盛り 5ms）</td></tr>
+        <tr><td>SHIFT + ジョグ天面</td><td>位置を大きく移動（1目盛り 100ms）</td></tr>
+        <tr><td>ジョグ天面に触れる（再生中）</td><td>押さえている間だけ停止し、離すと再開</td></tr>
+        <tr><td>PLAY/PAUSE（左 / 右）</td><td>Deck A / B 再生/停止</td></tr>
+        <tr><td>LOOP IN / LOOP OUT</td><td>AB ループの開始点 / 終了点を今の位置に置く（OUT を押すと開始点へ戻って繰り返す）</td></tr>
+        <tr><td>RELOOP/EXIT</td><td>AB ループを抜ける / 開始点へ戻って再開する</td></tr>
+        <tr><td>TEMPO（左 / 右）</td><td>Deck A / B の再生速度（±16%、中央で等速）</td></tr>
+        <tr><td>EQ HI / MID / LOW</td><td>そのデッキの R / G / B の強さ（左で消える・中央で元の色・右で倍）</td></tr>
+        <tr><td>チャンネルフェーダー</td><td>そのデッキの明るさ（下げきるとブラックアウト）</td></tr>
+        <tr><td>CFX（CH1 / CH2）</td><td>Deck A / B のエフェクト（中央で OFF、右でグリッチ・左で残像）</td></tr>
+        <tr><td>ブラウズエンコーダ（最上部中央）</td><td>ライブラリの選択を移動（右回しで次、左回しで前）</td></tr>
+        <tr><td>LOAD（左 / 右）</td><td>選択中のライブラリ動画を Deck A / B に読み込む</td></tr>
+      </table>
+      <p class="help-note">右上の「MIDI 接続」から接続する（初回はブラウザの許可が必要）。一度許可すれば次回からは自動で接続する。</p>
+      <p class="help-note">他の機器は「MIDI 割り当て」で、操作ごとの「＋」を押してからボタン・つまみを動かして割り当てる。割り当ては JSON で書き出し・読み込みできる。</p>
 
       <section id="help-remote">
         <h3>スマホでリモコン</h3>
@@ -149,6 +209,51 @@
           MIT License
         </p>
       </div>
+    </dialog>
+
+    <dialog id="midi-dialog">
+      <div class="help-header">
+        <h2>MIDI 割り当て</h2>
+        <button id="btn-midi-close" title="閉じる">×</button>
+      </div>
+
+      <div class="midi-toolbar">
+        <select id="midi-mapping-select" title="編集するマッピング"></select>
+        <button id="btn-midi-new" title="接続中の機器向けに空のマッピングを作る">新規</button>
+        <button id="btn-midi-duplicate" title="選んでいるマッピングを複製して編集できるようにする">複製</button>
+        <button id="btn-midi-import" title="JSON ファイルからマッピングを読み込む">読み込み</button>
+        <button id="btn-midi-export" title="選んでいるマッピングを JSON ファイルに書き出す">書き出し</button>
+        <button id="btn-midi-delete">削除</button>
+        <input type="file" id="midi-import-file" accept=".json,application/json" hidden />
+      </div>
+
+      <div class="midi-meta">
+        <label>名前 <input id="midi-name" type="text" /></label>
+        <label title="MIDI ポート名にこの文字列を含む機器で使う（カンマ区切りで複数）"
+          >機器名 <input id="midi-match" type="text" list="midi-port-list" placeholder="例: DDJ-FLX4"
+        /></label>
+        <datalist id="midi-port-list"></datalist>
+      </div>
+      <p class="help-note" id="midi-ports"></p>
+      <p class="help-note" id="midi-readonly" hidden>組み込みのマッピングは編集できない。「複製」してから編集する。</p>
+      <p class="help-note midi-monitor" id="midi-monitor">受信: —</p>
+      <p class="help-note midi-message" id="midi-message" role="status"></p>
+
+      <table class="midi-table">
+        <thead>
+          <tr><th>操作</th><th>Deck A</th><th>Deck B</th></tr>
+        </thead>
+        <tbody id="midi-input-rows"></tbody>
+      </table>
+
+      <h3>LED</h3>
+      <p class="help-note">「＋」を押してから光らせたいボタンを押すと、そのボタンと同じ番号へ点灯・消灯を送る。</p>
+      <table class="midi-table">
+        <thead>
+          <tr><th>点灯する状態</th><th>Deck A</th><th>Deck B</th></tr>
+        </thead>
+        <tbody id="midi-led-rows"></tbody>
+      </table>
     </dialog>
 
     <script type="module" src="/src/main.ts"></script>
