@@ -17,6 +17,13 @@ const CC_CROSSFADER_LSB = 0x3f;
 const CC_CFX_MSB_TO_DECK: Record<number, DeckId> = { 0x17: "a", 0x18: "b" };
 const CC_CFX_LSB_TO_DECK: Record<number, DeckId> = { 0x37: "a", 0x38: "b" };
 
+// 最上部中央のブラウズエンコーダ（相対値: 1〜63 で順回転、65〜127 で逆回転）
+const CC_BROWSE = 0x40;
+
+// LOAD ボタンは両デッキとも同じ status で data1 が違う
+const NOTE_STATUS_BROWSER = 0x96;
+const NOTE_LOAD_TO_DECK: Record<number, DeckId> = { 0x46: "a", 0x47: "b" };
+
 const CC_JOG_RING = 0x21; // ジョグ側面
 const CC_JOG_PLATTER = 0x22; // ジョグ天面（VINYL モード ON）
 const CC_JOG_PLATTER_BEND = 0x23; // ジョグ天面（VINYL モード OFF）
@@ -84,6 +91,9 @@ export interface MidiHandlers {
   onTempo(deck: DeckId, value: number): void;
   // 0 = 左いっぱい、0.5 = 中央、1 = 右いっぱい
   onCfx(deck: DeckId, value: number): void;
+  // steps は回転量（正で順回転 = 時計回り）
+  onBrowse(steps: number): void;
+  onLoad(deck: DeckId): void;
   onStateChange(state: MidiState, deviceName?: string): void;
 }
 
@@ -135,6 +145,16 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
       if (cfxLsbDeck) {
         handlers.onCfx(cfxLsbDeck, ((cfxMsb[cfxLsbDeck] << 7) | value) / FOURTEEN_BIT_MAX);
       }
+      // 7bit の2の補数として読む（0x01 = +1、0x7F = -1）
+      if (number === CC_BROWSE && value !== 0) {
+        handlers.onBrowse(value < 0x40 ? value : value - 0x80);
+      }
+      return;
+    }
+
+    if (status === NOTE_STATUS_BROWSER) {
+      const loadDeck = NOTE_LOAD_TO_DECK[number];
+      if (loadDeck && value > 0) handlers.onLoad(loadDeck);
       return;
     }
 

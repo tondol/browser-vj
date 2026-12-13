@@ -303,6 +303,12 @@ button:disabled {
   font-size: 12px;
 }
 
+/* MIDI のブラウズエンコーダで選択中 */
+.entry-tile.selected {
+  outline: 2px solid #7a8aff;
+  outline-offset: -2px;
+}
+
 .entry-thumb {
   position: relative;
   aspect-ratio: 16 / 9;

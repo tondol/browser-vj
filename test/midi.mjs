@@ -351,6 +351,31 @@ await midiReceive([0x90, 0x4d, 0x7f]); // 抜けておく
 await midiReceive([0x90, 0x0b, 0x7f]); // 停止
 await sleep(100);
 
+// --- ブラウズエンコーダでライブラリを選び、LOAD でデッキに読み込む ---
+await dropFile(page, "#library", red, "clip1.mp4");
+await dropFile(page, "#library", red, "clip2.mp4");
+await dropFile(page, "#library", red, "clip3.mp4");
+await sleep(500);
+const selectedName = () =>
+  page.evaluate(() => document.querySelector("#library-list .entry-tile.selected .entry-name")?.textContent ?? null);
+
+check("no selection initially", (await selectedName()) === null);
+await midiReceive([0xb6, 0x40, 0x01]); // 順回転 → 先頭を選ぶ
+check("browse selects first entry", (await selectedName()) === "clip1.mp4", await selectedName());
+await midiReceive([0xb6, 0x40, 0x01]);
+await midiReceive([0xb6, 0x40, 0x01]);
+check("browse moves down", (await selectedName()) === "clip3.mp4", await selectedName());
+await midiReceive([0xb6, 0x40, 0x01]); // 末尾で止まる
+check("browse stops at end", (await selectedName()) === "clip3.mp4", await selectedName());
+await midiReceive([0xb6, 0x40, 0x7f]); // 逆回転
+check("browse moves up", (await selectedName()) === "clip2.mp4", await selectedName());
+
+await midiReceive([0x96, 0x47, 0x7f]); // LOAD (Deck 2)
+await midiReceive([0x96, 0x47, 0x00]);
+await sleep(900);
+const nameB = await page.evaluate(() => document.getElementById("name-b").textContent);
+check("LOAD loads selected entry into deck B", nameB === "clip2.mp4", nameB);
+
 check("no JS errors", errors.length === 0, errors.join(" | "));
 
 await browser.close();

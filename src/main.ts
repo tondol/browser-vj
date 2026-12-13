@@ -464,6 +464,8 @@ function averageBrightness(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElem
 function entryTile(entry: LibraryEntry): HTMLLIElement {
   const li = document.createElement("li");
   li.className = "entry-tile";
+  li.dataset.id = String(entry.id);
+  li.classList.toggle("selected", entry.id === selectedEntryId);
 
   const thumb = document.createElement("div");
   thumb.className = "entry-thumb";
@@ -514,7 +516,47 @@ function loadFromLibrary(entry: LibraryEntry, deck: Deck): void {
   loadFile(deck, entry.file);
 }
 
+// MIDI のブラウズエンコーダで選んでいるエントリ（LOAD ボタンで読み込む対象）
+let selectedEntryId: number | null = null;
+
+// 表示順で steps だけ選択を動かす（端で止まる）
+// 未選択なら回した向きの端から選び始める
+function moveLibrarySelection(steps: number): void {
+  const entries = library.list();
+  if (entries.length === 0) return;
+  const current = entries.findIndex((e) => e.id === selectedEntryId);
+  const next =
+    current === -1
+      ? steps > 0 ? 0 : entries.length - 1
+      : Math.min(Math.max(current + steps, 0), entries.length - 1);
+  selectedEntryId = entries[next]!.id;
+  for (const li of libraryList.children) {
+    const selected = (li as HTMLElement).dataset.id === String(selectedEntryId);
+    li.classList.toggle("selected", selected);
+    if (selected) scrollEntryIntoView(li as HTMLElement);
+  }
+}
+
+// 上部に sticky で固定したデッキエリアの裏に隠れないよう、その下端を可視範囲の上端として扱う
+// scrollIntoView は viewport 上端に合わせるため上方向の移動でデッキエリアに隠れてしまう
+function scrollEntryIntoView(li: HTMLElement): void {
+  const margin = 8;
+  const stickyBottom = document.querySelector("main")?.getBoundingClientRect().bottom ?? 0;
+  const rect = li.getBoundingClientRect();
+  if (rect.top < stickyBottom) {
+    window.scrollBy({ top: rect.top - stickyBottom - margin });
+  } else if (rect.bottom > window.innerHeight) {
+    window.scrollBy({ top: rect.bottom - window.innerHeight + margin });
+  }
+}
+
+function selectedEntry(): LibraryEntry | undefined {
+  return library.list().find((e) => e.id === selectedEntryId);
+}
+
 function renderLibrary(): void {
+  // 削除・クリアで選択中のエントリが消えたら選択を外す
+  if (selectedEntryId !== null && !selectedEntry()) selectedEntryId = null;
   libraryList.replaceChildren(...library.list().map(entryTile));
   // スマホリモコンが繋がっていれば一覧を同期する（追加・削除・クリアに追従）。
   sendLibraryList();
@@ -1010,6 +1052,11 @@ const midi = createMidiController({
     applyRate(deckId);
   },
   onCfx: (deckId, value) => setFxAmount(deckId, cfxToFxAmount(value)),
+  onBrowse: (steps) => moveLibrarySelection(steps),
+  onLoad: (deckId) => {
+    const entry = selectedEntry();
+    if (entry) loadFromLibrary(entry, deckById(deckId));
+  },
   onStateChange: (state, deviceName) => {
     midiButton.textContent =
       state === "connected" ? `MIDI: ${deviceName}` : MIDI_STATE_LABELS[state];
