@@ -111,12 +111,20 @@ Pioneer DDJ-FLX4 を Web MIDI API で受け、VJ 操作に割り当てている�
 
 ## 実装の構成
 
+- [src/controllers/ddj-flx4.json](../../../src/controllers/ddj-flx4.json)
+  - DDJ-FLX4 の割り当て（どの status / data1 をどの操作・LED に使うか）
+  - SHIFT 側の番号も別の項目として並べる
+- [src/midi-mapping.ts](../../../src/midi-mapping.ts)
+  - 割り当ての型、操作の一覧（`ACTIONS`、種類は button / touch / absolute / relative）
+  - JSON の検証（`parseMapping`）と書き出し（`mappingToJson`）、localStorage への保存
 - [src/midi.ts](../../../src/midi.ts)
-  - Web MIDI の接続（名前に `DDJ-FLX4` を含むポートを選ぶ、抜き差しに追従）
-  - MIDI メッセージの解釈（14bit の合成、ジョグの相対値）
+  - Web MIDI の接続（ポート名が割り当ての `match` に合う機器を選ぶ、ユーザーの割り当てを組み込みより優先、抜き差しに追従）
+  - 割り当てを引いて MIDI メッセージを解釈（14bit の合成、ジョグの相対値）
   - `MidiHandlers` のコールバックを呼ぶだけで、アプリの状態は持たない
-  - LED 送信（`setLed`、同じ値は再送しない、SHIFT 側の番号にも送る）
-- [src/main.ts](../../../src/main.ts) の「MIDI コントローラ（DDJ-FLX4）」節
+  - LED 送信（`setLed`、同じ値は再送しない）
+- [src/midi-editor.ts](../../../src/midi-editor.ts)
+  - ヘッダの「MIDI 割り当て」で開く編集画面（実機を操作して割り当てる、JSON の書き出し・読み込み）
+- [src/main.ts](../../../src/main.ts) の「MIDI コントローラ」節
   - `createMidiController` にハンドラを渡し、値をアプリの操作に変換
   - ジョグは `JOG_FLUSH_INTERVAL_MS` ごとにまとめてシーク
   - ヘッダの `#btn-midi` に接続状態を表示
@@ -130,14 +138,16 @@ Pioneer DDJ-FLX4 を Web MIDI API で受け、VJ 操作に割り当てている�
 ## 操作を追加するときの手順
 
 1. Mixxx の XML で status / data1 と 14bit かどうかを確認する
-2. `src/midi.ts`
-   - 定数を追加
+2. `src/midi-mapping.ts`
+   - `MidiAction` と `ACTIONS` に操作を追加（種類・デッキごとか・LED を決める）
+3. `src/midi.ts`
    - `MidiHandlers` にコールバックを追加
-   - `handleMessage` に分岐を追加（14bit なら MSB を保持して LSB で合成）
-3. `src/main.ts` の `createMidiController` 呼び出しにハンドラを追加
-4. 出力ウィンドウに関わるなら `src/protocol.ts` にメッセージを足し、`hello` 受信時にも再送する
-5. `test/midi.mjs` にテストを追加
-6. `index.html` のヘルプの MIDI 表と `README.md` の MIDI 節を更新する
+   - `dispatch` に分岐を追加（14bit の合成や相対値の解釈は種類ごとに共通で済む）
+4. `src/controllers/ddj-flx4.json` に割り当てを追加
+5. `src/main.ts` の `createMidiController` 呼び出しにハンドラを追加
+6. 出力ウィンドウに関わるなら `src/protocol.ts` にメッセージを足し、`hello` 受信時にも再送する
+7. `test/midi.mjs` にテストを追加
+8. `index.html` のヘルプの MIDI 表と `README.md` の MIDI 節を更新する
 
 ## テスト
 

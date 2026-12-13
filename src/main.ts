@@ -1,6 +1,8 @@
 import { CHANNEL_NAME, type DeckId, type DeckStatus, type VjMessage } from "./protocol";
 import { Library, type LibraryEntry } from "./library";
 import { createMidiController, type EqBand, type JogKind, type MidiState } from "./midi";
+import { BUILTIN_MAPPINGS, loadUserMappings } from "./midi-mapping";
+import { createMidiEditor } from "./midi-editor";
 import { colorFilterCss, createColorFilters, NEUTRAL_GAIN, type RgbGain } from "./color";
 
 const NUDGE_FINE_MS = 100;
@@ -892,10 +894,13 @@ document.addEventListener("keydown", (event) => {
   ) {
     return;
   }
+  // MIDI 割り当ての編集中はキー操作をデッキに流さない
+  if ($<HTMLDialogElement>("midi-dialog").open) return;
   if (handleHotkey(event.code, event.shiftKey)) event.preventDefault();
 });
 
-// --- MIDI コントローラ（DDJ-FLX4） ---
+// --- MIDI コントローラ ---
+// 機種ごとの割り当ては src/midi-mapping.ts（組み込みは DDJ-FLX4）
 // クロスフェーダー → フェーダー、ジョグ → 再生位置の微調整、PLAY → 再生/停止
 // 再生中のジョグ側面 → 再生速度の一時的な増減
 
@@ -1016,6 +1021,9 @@ const MIDI_STATE_LABELS: Record<MidiState, string> = {
   connected: "MIDI",
 };
 
+// 割り当てはユーザーが作ったものを組み込みより優先する
+const userMappings = loadUserMappings();
+
 const midi = createMidiController({
   onCrossfader: (value) => setFader(value),
   onJog: (deckId, ticks, kind) => {
@@ -1064,9 +1072,12 @@ const midi = createMidiController({
     midiButton.disabled = state === "unsupported";
     if (state === "connected") updateMidiLeds();
   },
-});
+}, [...userMappings, ...BUILTIN_MAPPINGS]);
 
 midiButton.addEventListener("click", () => void midi.connect());
+
+const midiEditor = createMidiEditor(midi, userMappings);
+$("btn-midi-mapping").addEventListener("click", () => midiEditor.open());
 
 // AB ループ中は実機と同じく IN / OUT の LED を点滅させる
 const AB_LED_BLINK_MS = 500;

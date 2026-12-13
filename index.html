@@ -26,7 +26,8 @@
     <header>
       <h1>browser-vj</h1>
       <div class="header-buttons">
-        <button id="btn-midi" title="MIDI コントローラ（DDJ-FLX4）に接続">MIDI 接続</button>
+        <button id="btn-midi" title="MIDI コントローラに接続">MIDI 接続</button>
+        <button id="btn-midi-mapping" title="MIDI コントローラの割り当てを編集">MIDI 割り当て</button>
         <button id="btn-output">出力ウィンドウ</button>
         <button id="btn-help" title="使い方">？</button>
       </div>
@@ -188,6 +189,7 @@
         <tr><td>LOAD（左 / 右）</td><td>選択中のライブラリ動画を Deck A / B に読み込む</td></tr>
       </table>
       <p class="help-note">右上の「MIDI 接続」から接続する（初回はブラウザの許可が必要）。一度許可すれば次回からは自動で接続する。</p>
+      <p class="help-note">他の機器は「MIDI 割り当て」で、操作ごとの「＋」を押してからボタン・つまみを動かして割り当てる。割り当ては JSON で書き出し・読み込みできる。</p>
 
       <section id="help-remote">
         <h3>スマホでリモコン</h3>
@@ -207,6 +209,51 @@
           MIT License
         </p>
       </div>
+    </dialog>
+
+    <dialog id="midi-dialog">
+      <div class="help-header">
+        <h2>MIDI 割り当て</h2>
+        <button id="btn-midi-close" title="閉じる">×</button>
+      </div>
+
+      <div class="midi-toolbar">
+        <select id="midi-mapping-select" title="編集するマッピング"></select>
+        <button id="btn-midi-new" title="接続中の機器向けに空のマッピングを作る">新規</button>
+        <button id="btn-midi-duplicate" title="選んでいるマッピングを複製して編集できるようにする">複製</button>
+        <button id="btn-midi-import" title="JSON ファイルからマッピングを読み込む">読み込み</button>
+        <button id="btn-midi-export" title="選んでいるマッピングを JSON ファイルに書き出す">書き出し</button>
+        <button id="btn-midi-delete">削除</button>
+        <input type="file" id="midi-import-file" accept=".json,application/json" hidden />
+      </div>
+
+      <div class="midi-meta">
+        <label>名前 <input id="midi-name" type="text" /></label>
+        <label title="MIDI ポート名にこの文字列を含む機器で使う（カンマ区切りで複数）"
+          >機器名 <input id="midi-match" type="text" list="midi-port-list" placeholder="例: DDJ-FLX4"
+        /></label>
+        <datalist id="midi-port-list"></datalist>
+      </div>
+      <p class="help-note" id="midi-ports"></p>
+      <p class="help-note" id="midi-readonly" hidden>組み込みのマッピングは編集できない。「複製」してから編集する。</p>
+      <p class="help-note midi-monitor" id="midi-monitor">受信: —</p>
+      <p class="help-note midi-message" id="midi-message" role="status"></p>
+
+      <table class="midi-table">
+        <thead>
+          <tr><th>操作</th><th>Deck A</th><th>Deck B</th></tr>
+        </thead>
+        <tbody id="midi-input-rows"></tbody>
+      </table>
+
+      <h3>LED</h3>
+      <p class="help-note">「＋」を押してから光らせたいボタンを押すと、そのボタンと同じ番号へ点灯・消灯を送る。</p>
+      <table class="midi-table">
+        <thead>
+          <tr><th>点灯する状態</th><th>Deck A</th><th>Deck B</th></tr>
+        </thead>
+        <tbody id="midi-led-rows"></tbody>
+      </table>
     </dialog>
 
     <script type="module" src="/src/main.ts"></script>

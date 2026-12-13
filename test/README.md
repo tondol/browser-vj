@@ -25,6 +25,7 @@ node test/run.mjs smoke  # 特定テストだけ実行
 - [helpers.mjs](helpers.mjs) — ブラウザ起動・動画生成・drop 合成・assert などの共通処理
 - [smoke.mjs](smoke.mjs) — コア機能（ロード・出力ミラー・フェーダー・ナッジ・ループ・ライブラリ・DnD）
 - [midi.mjs](midi.mjs) — MIDI コントローラ（Web MIDI API をモックして DDJ-FLX4 のメッセージを流し込む）
+- [midi-mapping.mjs](midi-mapping.mjs) — MIDI 割り当ての編集画面（学習・付け替え・JSON の書き出しと読み込み・再読み込み後の保持）
 
 ## 環境変数
 

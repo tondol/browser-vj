@@ -1,69 +1,21 @@
 import type { DeckId } from "./protocol";
+import {
+  actionInfo,
+  matchesPort,
+  normalizeStatus,
+  type ControllerMapping,
+  type InputBinding,
+  type Led,
+  type RelativeEncoding,
+} from "./midi-mapping";
 
-// Pioneer DDJ-FLX4 を Web MIDI API で受ける
-// MIDI メッセージの値は Mixxx の DDJ-FLX4 マッピング（Pioneer-DDJ-FLX4.midi.xml）準拠
+export type { Led } from "./midi-mapping";
 
-const DEVICE_NAME = "DDJ-FLX4";
-
-const NOTE_STATUS_TO_DECK: Record<number, DeckId> = { 0x90: "a", 0x91: "b" };
-const CC_STATUS_TO_DECK: Record<number, DeckId> = { 0xb0: "a", 0xb1: "b" };
-const DECK_TO_NOTE_STATUS: Record<DeckId, number> = { a: 0x90, b: 0x91 };
-
-const CC_STATUS_MIXER = 0xb6;
-const CC_CROSSFADER_MSB = 0x1f;
-const CC_CROSSFADER_LSB = 0x3f;
-
-// CFX ノブ（Mixxx では FILTER、14bit）はミキサーの status でチャンネルごとに data1 が違う
-const CC_CFX_MSB_TO_DECK: Record<number, DeckId> = { 0x17: "a", 0x18: "b" };
-const CC_CFX_LSB_TO_DECK: Record<number, DeckId> = { 0x37: "a", 0x38: "b" };
-
-// 最上部中央のブラウズエンコーダ（相対値: 1〜63 で順回転、65〜127 で逆回転）
-const CC_BROWSE = 0x40;
-
-// LOAD ボタンは両デッキとも同じ status で data1 が違う
-const NOTE_STATUS_BROWSER = 0x96;
-const NOTE_LOAD_TO_DECK: Record<number, DeckId> = { 0x46: "a", 0x47: "b" };
-
-const CC_JOG_RING = 0x21; // ジョグ側面
-const CC_JOG_PLATTER = 0x22; // ジョグ天面（VINYL モード ON）
-const CC_JOG_PLATTER_BEND = 0x23; // ジョグ天面（VINYL モード OFF）
-const CC_JOG_SEARCH = 0x29; // SHIFT + ジョグ天面
-
-// EQ ノブ（14bit: MSB と LSB は 0x20 違い）
-const CC_EQ_MSB_TO_BAND: Record<number, EqBand> = { 0x07: "hi", 0x0b: "mid", 0x0f: "low" };
-const CC_EQ_LSB_TO_BAND: Record<number, EqBand> = { 0x27: "hi", 0x2b: "mid", 0x2f: "low" };
-
-// TEMPO フェーダー（14bit）
-const CC_TEMPO_MSB = 0x00;
-const CC_TEMPO_LSB = 0x20;
-
-// チャンネルフェーダー（14bit）
-const CC_VOLUME_MSB = 0x13;
-const CC_VOLUME_LSB = 0x33;
-
-const NOTE_PLAY = 0x0b;
-// LOOP セクション（IN / OUT / RELOOP・EXIT）
-const NOTE_LOOP_IN = 0x10;
-const NOTE_LOOP_OUT = 0x11;
-const NOTE_RELOOP = 0x4d;
-// ジョグ天面のタッチ（SHIFT 押下中は別の番号で届く）
-const NOTE_JOG_TOUCH = 0x36;
-const NOTE_JOG_TOUCH_SHIFT = 0x67;
-
-// ジョグは相対値で 64 が停止、64 より大きいと順回転・小さいと逆回転
-const JOG_CENTER = 64;
+// MIDI コントローラを Web MIDI API で受ける
+// どのメッセージをどの操作に使うかは ControllerMapping（JSON）で決める
 
 const FOURTEEN_BIT_MAX = 0x3fff;
-
-// LED ごとの data1（SHIFT 押下中の表示も揃えるため、SHIFT 側の番号にも送る）
-const LED_NOTES: Record<Led, number[]> = {
-  play: [NOTE_PLAY],
-  loopIn: [NOTE_LOOP_IN, 0x4c],
-  loopOut: [NOTE_LOOP_OUT, 0x4e],
-  reloop: [NOTE_RELOOP, 0x50],
-};
-
-export type Led = "play" | "loopIn" | "loopOut" | "reloop";
+const SEVEN_BIT_MAX = 0x7f;
 
 // ring = 側面、platter = 天面、search = SHIFT + 天面
 export type JogKind = "ring" | "platter" | "search";
@@ -94,162 +46,215 @@ export interface MidiHandlers {
   // steps は回転量（正で順回転 = 時計回り）
   onBrowse(steps: number): void;
   onLoad(deck: DeckId): void;
-  onStateChange(state: MidiState, deviceName?: string): void;
+  // deviceName は使っている MIDI ポート名、mappingName は使っている割り当ての名前
+  onStateChange(state: MidiState, deviceName?: string, mappingName?: string): void;
 }
+
+// 受信したメッセージ（ノートオフはノートオンの値 0 に揃えてある）
+export interface RawMidiMessage {
+  portName: string;
+  status: number;
+  data1: number;
+  value: number;
+}
+
+// true を返すと、そのメッセージはアプリの操作に流さない
+export type MidiMonitor = (message: RawMidiMessage) => boolean;
 
 export interface MidiController {
   // ユーザー操作起点で呼ぶ（初回は Chrome の許可プロンプトが出る）
   connect(): Promise<void>;
   setLed(deck: DeckId, led: Led, on: boolean): void;
+  // 先頭ほど優先して、ポート名に合う割り当てを使う
+  setMappings(mappings: readonly ControllerMapping[]): void;
+  // 割り当ての編集画面から、どの機器のメッセージも覗けるようにする
+  setMonitor(monitor: MidiMonitor | null): void;
+  inputNames(): string[];
+  activeMappingId(): string | null;
 }
 
-export function createMidiController(handlers: MidiHandlers): MidiController {
+// 届いたメッセージから、どの割り当てのどの部分かを引く
+interface Route {
+  binding: InputBinding;
+  part: "main" | "lsb";
+}
+
+function routeKey(status: number, data1: number): number {
+  return (status << 8) | data1;
+}
+
+function buildRoutes(mapping: ControllerMapping | null): Map<number, Route[]> {
+  const routes = new Map<number, Route[]>();
+  const add = (key: number, route: Route) => {
+    const list = routes.get(key);
+    if (list) list.push(route);
+    else routes.set(key, [route]);
+  };
+  for (const binding of mapping?.inputs ?? []) {
+    add(routeKey(binding.status, binding.data1), { binding, part: "main" });
+    if (binding.lsb !== undefined) add(routeKey(binding.status, binding.lsb), { binding, part: "lsb" });
+  }
+  return routes;
+}
+
+// 相対値を回転量にする（正で順回転）
+export function decodeRelative(value: number, encoding: RelativeEncoding): number {
+  switch (encoding) {
+    case "offset64":
+      return value - 0x40;
+    case "twosComplement":
+      return value < 0x40 ? value : value - 0x80;
+    case "signMagnitude":
+      return value & 0x40 ? -(value & 0x3f) : value & 0x3f;
+  }
+}
+
+const JOG_KIND: Partial<Record<InputBinding["action"], JogKind>> = {
+  jogRing: "ring",
+  jogPlatter: "platter",
+  jogSearch: "search",
+};
+
+const EQ_BAND: Partial<Record<InputBinding["action"], EqBand>> = {
+  eqHi: "hi",
+  eqMid: "mid",
+  eqLow: "low",
+};
+
+export function createMidiController(
+  handlers: MidiHandlers,
+  initialMappings: readonly ControllerMapping[],
+): MidiController {
   let access: MIDIAccess | null = null;
+  let mappings = initialMappings;
+  let mapping: ControllerMapping | null = null;
+  let routes = buildRoutes(null);
   let input: MIDIInput | null = null;
   let output: MIDIOutput | null = null;
-  let crossfaderMsb = 0;
-  const eqMsb: Record<DeckId, Record<EqBand, number>> = {
-    a: { hi: 0, mid: 0, low: 0 },
-    b: { hi: 0, mid: 0, low: 0 },
-  };
-  const volumeMsb: Record<DeckId, number> = { a: 0, b: 0 };
-  const tempoMsb: Record<DeckId, number> = { a: 0, b: 0 };
-  const cfxMsb: Record<DeckId, number> = { a: 0, b: 0 };
+  let monitor: MidiMonitor | null = null;
+  // 14bit の CC は MSB → LSB の順に届くので、割り当てごとに MSB を覚えておく
+  const msbValues = new WeakMap<InputBinding, number>();
   // 実機の LED 状態は不明なので、未送信（undefined）なら必ず送る
   const leds = new Map<string, boolean>();
 
   const supported = typeof navigator.requestMIDIAccess === "function";
 
-  function handleMessage(event: MIDIMessageEvent): void {
+  function dispatch(binding: InputBinding, value: number): void {
+    const deck = binding.deck ?? "a";
+    switch (binding.action) {
+      case "crossfader":
+        return handlers.onCrossfader(value);
+      case "browse":
+        return handlers.onBrowse(value);
+      case "play":
+        return handlers.onPlay(deck);
+      case "loopIn":
+        return handlers.onLoopIn(deck);
+      case "loopOut":
+        return handlers.onLoopOut(deck);
+      case "reloop":
+        return handlers.onReloop(deck);
+      case "load":
+        return handlers.onLoad(deck);
+      case "jogTouch":
+        return handlers.onJogTouch(deck, value > 0);
+      case "tempo":
+        return handlers.onTempo(deck, value);
+      case "volume":
+        return handlers.onVolume(deck, value);
+      case "cfx":
+        return handlers.onCfx(deck, value);
+      case "eqHi":
+      case "eqMid":
+      case "eqLow":
+        return handlers.onEq(deck, EQ_BAND[binding.action]!, value);
+      case "jogRing":
+      case "jogPlatter":
+      case "jogSearch":
+        return handlers.onJog(deck, value, JOG_KIND[binding.action]!);
+    }
+  }
+
+  function handleRoute({ binding, part }: Route, value: number): void {
+    switch (actionInfo(binding.action).kind) {
+      case "button":
+        // 押下で 0 より大きい値、離すと 0 が届くので押下だけ拾う
+        if (value > 0) dispatch(binding, value);
+        return;
+      case "touch":
+        dispatch(binding, value);
+        return;
+      case "relative": {
+        const ticks = decodeRelative(value, binding.encoding ?? "offset64");
+        if (ticks !== 0) dispatch(binding, ticks);
+        return;
+      }
+      case "absolute":
+        if (binding.lsb === undefined) {
+          dispatch(binding, value / SEVEN_BIT_MAX);
+        } else if (part === "main") {
+          // MSB だけでも追従させ、LSB が来たら精度を上げる
+          msbValues.set(binding, value);
+          dispatch(binding, (value << 7) / FOURTEEN_BIT_MAX);
+        } else {
+          dispatch(binding, (((msbValues.get(binding) ?? 0) << 7) | value) / FOURTEEN_BIT_MAX);
+        }
+        return;
+    }
+  }
+
+  function handleMessage(port: MIDIInput, event: MIDIMessageEvent): void {
     const data = event.data;
     if (!data || data.length < 3) return;
-    const status = data[0]!;
-    const number = data[1]!;
-    const value = data[2]!;
+    const rawStatus = data[0]!;
+    // クロックなどのシステムメッセージは扱わない
+    if (rawStatus >= 0xf0) return;
+    const status = normalizeStatus(rawStatus);
+    const data1 = data[1]!;
+    const value = status === rawStatus ? data[2]! : 0;
 
-    if (status === CC_STATUS_MIXER) {
-      // 14bit 値は MSB → LSB の順に届く
-      // MSB だけでも追従させ、LSB が来たら精度を上げる
-      if (number === CC_CROSSFADER_MSB) {
-        crossfaderMsb = value;
-        handlers.onCrossfader((value << 7) / FOURTEEN_BIT_MAX);
-      } else if (number === CC_CROSSFADER_LSB) {
-        handlers.onCrossfader(((crossfaderMsb << 7) | value) / FOURTEEN_BIT_MAX);
-      }
-      const cfxDeck = CC_CFX_MSB_TO_DECK[number];
-      if (cfxDeck) {
-        cfxMsb[cfxDeck] = value;
-        handlers.onCfx(cfxDeck, (value << 7) / FOURTEEN_BIT_MAX);
-      }
-      const cfxLsbDeck = CC_CFX_LSB_TO_DECK[number];
-      if (cfxLsbDeck) {
-        handlers.onCfx(cfxLsbDeck, ((cfxMsb[cfxLsbDeck] << 7) | value) / FOURTEEN_BIT_MAX);
-      }
-      // 7bit の2の補数として読む（0x01 = +1、0x7F = -1）
-      if (number === CC_BROWSE && value !== 0) {
-        handlers.onBrowse(value < 0x40 ? value : value - 0x80);
-      }
-      return;
-    }
-
-    if (status === NOTE_STATUS_BROWSER) {
-      const loadDeck = NOTE_LOAD_TO_DECK[number];
-      if (loadDeck && value > 0) handlers.onLoad(loadDeck);
-      return;
-    }
-
-    const ccDeck = CC_STATUS_TO_DECK[status];
-    if (ccDeck) {
-      const msbBand = CC_EQ_MSB_TO_BAND[number];
-      if (msbBand) {
-        eqMsb[ccDeck][msbBand] = value;
-        handlers.onEq(ccDeck, msbBand, (value << 7) / FOURTEEN_BIT_MAX);
-        return;
-      }
-      const lsbBand = CC_EQ_LSB_TO_BAND[number];
-      if (lsbBand) {
-        const full = (eqMsb[ccDeck][lsbBand] << 7) | value;
-        handlers.onEq(ccDeck, lsbBand, full / FOURTEEN_BIT_MAX);
-        return;
-      }
-      switch (number) {
-        case CC_VOLUME_MSB:
-          volumeMsb[ccDeck] = value;
-          handlers.onVolume(ccDeck, (value << 7) / FOURTEEN_BIT_MAX);
-          break;
-        case CC_VOLUME_LSB:
-          handlers.onVolume(ccDeck, ((volumeMsb[ccDeck] << 7) | value) / FOURTEEN_BIT_MAX);
-          break;
-        case CC_TEMPO_MSB:
-          tempoMsb[ccDeck] = value;
-          handlers.onTempo(ccDeck, (value << 7) / FOURTEEN_BIT_MAX);
-          break;
-        case CC_TEMPO_LSB:
-          handlers.onTempo(ccDeck, ((tempoMsb[ccDeck] << 7) | value) / FOURTEEN_BIT_MAX);
-          break;
-        case CC_JOG_RING:
-          handlers.onJog(ccDeck, value - JOG_CENTER, "ring");
-          break;
-        case CC_JOG_PLATTER:
-        case CC_JOG_PLATTER_BEND:
-          handlers.onJog(ccDeck, value - JOG_CENTER, "platter");
-          break;
-        case CC_JOG_SEARCH:
-          handlers.onJog(ccDeck, value - JOG_CENTER, "search");
-          break;
-      }
-      return;
-    }
-
-    const noteDeck = NOTE_STATUS_TO_DECK[status];
-    if (!noteDeck) return;
-    // ボタンは押下で 0x7F、離すと 0x00 が届くので押下だけ拾う
-    if (value > 0) {
-      switch (number) {
-        case NOTE_PLAY:
-          handlers.onPlay(noteDeck);
-          break;
-        case NOTE_LOOP_IN:
-          handlers.onLoopIn(noteDeck);
-          break;
-        case NOTE_LOOP_OUT:
-          handlers.onLoopOut(noteDeck);
-          break;
-        case NOTE_RELOOP:
-          handlers.onReloop(noteDeck);
-          break;
-      }
-    }
-    // タッチは触れた・離したの両方を拾う
-    if (number === NOTE_JOG_TOUCH || number === NOTE_JOG_TOUCH_SHIFT) {
-      handlers.onJogTouch(noteDeck, value > 0);
-    }
+    const message = { portName: port.name ?? "", status, data1, value };
+    if (monitor?.(message)) return;
+    if (port !== input) return;
+    for (const route of routes.get(routeKey(status, data1)) ?? []) handleRoute(route, value);
   }
 
-  function findPort<T extends MIDIPort>(ports: Iterable<T>): T | null {
-    for (const port of ports) {
-      if (port.state === "connected" && port.name?.includes(DEVICE_NAME)) return port;
-    }
-    return null;
+  function connectedPorts<T extends MIDIPort>(ports: Iterable<T>): T[] {
+    return [...ports].filter((port) => port.state === "connected");
   }
 
-  // 抜き差しに追従して入出力ポートを選び直す
+  // 抜き差しや割り当ての変更に追従して、使う機器と割り当てを選び直す
   function bind(): void {
     if (!access) return;
-    const nextInput = findPort(access.inputs.values());
-    if (nextInput !== input) {
-      if (input) input.onmidimessage = null;
-      input = nextInput;
-      if (input) input.onmidimessage = handleMessage;
+    const inputs = connectedPorts(access.inputs.values());
+    // 編集画面で覗けるよう、割り当てのない機器も含めてすべて受ける
+    for (const port of inputs) port.onmidimessage = (event) => handleMessage(port, event);
+
+    let nextMapping: ControllerMapping | null = null;
+    let nextInput: MIDIInput | null = null;
+    for (const candidate of mappings) {
+      const port = inputs.find((p) => matchesPort(candidate, p.name ?? ""));
+      if (port) {
+        nextMapping = candidate;
+        nextInput = port;
+        break;
+      }
     }
-    const nextOutput = findPort(access.outputs.values());
-    if (nextOutput !== output) {
-      output = nextOutput;
-      // 繋ぎ直した機器へ LED 状態を送り直す
+    const nextOutput = nextMapping
+      ? (connectedPorts(access.outputs.values()).find((p) => matchesPort(nextMapping, p.name ?? "")) ?? null)
+      : null;
+
+    if (nextMapping !== mapping || nextOutput !== output) {
+      // 繋ぎ直した機器や変えた割り当てへ LED 状態を送り直す
       leds.clear();
     }
-    if (input) {
-      handlers.onStateChange("connected", input.name ?? DEVICE_NAME);
+    mapping = nextMapping;
+    routes = buildRoutes(mapping);
+    input = nextInput;
+    output = nextOutput;
+
+    if (input && mapping) {
+      handlers.onStateChange("connected", input.name ?? mapping.name, mapping.name);
     } else {
       handlers.onStateChange("not-found");
     }
@@ -276,11 +281,25 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
 
   function setLed(deck: DeckId, led: Led, on: boolean): void {
     const key = `${deck}:${led}`;
-    if (!output || leds.get(key) === on) return;
+    if (!output || !mapping || leds.get(key) === on) return;
     leds.set(key, on);
-    for (const note of LED_NOTES[led]) {
-      output.send([DECK_TO_NOTE_STATUS[deck], note, on ? 0x7f : 0x00]);
+    for (const target of mapping.leds) {
+      if (target.deck === deck && target.led === led) {
+        output.send([target.status, target.data1, on ? target.on : target.off]);
+      }
     }
+  }
+
+  function setMappings(next: readonly ControllerMapping[]): void {
+    mappings = next;
+    // 同じ割り当てを編集した場合も LED を送り直す
+    mapping = null;
+    bind();
+  }
+
+  function inputNames(): string[] {
+    if (!access) return [];
+    return connectedPorts(access.inputs.values()).map((port) => port.name ?? "");
   }
 
   handlers.onStateChange(supported ? "idle" : "unsupported");
@@ -297,5 +316,14 @@ export function createMidiController(handlers: MidiHandlers): MidiController {
       });
   }
 
-  return { connect, setLed };
+  return {
+    connect,
+    setLed,
+    setMappings,
+    setMonitor: (next) => {
+      monitor = next;
+    },
+    inputNames,
+    activeMappingId: () => mapping?.id ?? null,
+  };
 }
