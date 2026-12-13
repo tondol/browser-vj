@@ -35,8 +35,10 @@ h2 {
 main {
   display: grid;
   /* 中央カラムは下限 180px を保ちつつ、画面が広いときはデッキの 0.5 倍まで
-     伸ばし、埋め込みプレビューを大きく見せる */
-  grid-template-columns: 1fr minmax(180px, 0.5fr) 1fr;
+     伸ばし、埋め込みプレビューを大きく見せる。
+     デッキ列は 1fr のままだと最小幅が中身の min-content になり、ロードした
+     長いファイル名（nowrap）で列が押し広げられるので、下限を 0 にする */
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 0.5fr) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
   position: sticky;
