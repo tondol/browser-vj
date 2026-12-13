@@ -3,6 +3,8 @@ node_modules/
 dist/
 
 # local environment
-.claude/
+.claude/*
+# プロジェクト用スキルはリポジトリで共有する
+!.claude/skills/
 .DS_Store
 *.log
