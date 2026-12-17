@@ -168,21 +168,12 @@ export function createMidiEditor(midi: MidiController, userMappings: ControllerM
     mapping.inputs = mapping.inputs.filter((b) => !replaced.includes(b));
     mapping.inputs.push(binding);
 
-    // 付け替えたボタンと同じアドレスにある旧操作の LED も付け替える
-    const { status, data1 } = binding;
+    // LED のあるボタンは、LED が未設定なら同じ番号の LED も割り当てる
     const led = actionInfo(target.action).led;
-    const sameAddress = (output: { status: number; data1: number }) =>
-      output.status === status && output.data1 === data1;
-    const oldLed = mapping.leds.find((output) => sameAddress(output) && replaced.some((input) =>
-      actionInfo(input.action).led === output.led && input.deck === output.deck &&
-      (output.led !== led || output.deck !== target.deck),
-    ));
-    if (oldLed) mapping.leds = mapping.leds.filter((output) => output !== oldLed);
-
-    // 明示的に設定された送り先を優先し、1つのLEDへ複数の状態を送らない
-    if (led && target.deck && isNoteStatus(status) &&
-        !mapping.leds.some((output) => sameAddress(output) || (output.led === led && output.deck === target.deck))) {
-      mapping.leds.push({ led, deck: target.deck, status, data1, on: oldLed?.on ?? 0x7f, off: oldLed?.off ?? 0x00 });
+    if (led && target.deck && isNoteStatus(binding.status)) {
+      if (!mapping.leds.some((l) => l.led === led && l.deck === target.deck)) {
+        mapping.leds.push({ led, deck: target.deck, status: binding.status, data1: binding.data1, on: 0x7f, off: 0x00 });
+      }
     }
     const label = formatMessage(binding.status, binding.data1, binding.lsb);
     const moved = replaced.length > 0 ? `（${replaced.map((b) => actionInfo(b.action).label).join("・")} から付け替え）` : "";

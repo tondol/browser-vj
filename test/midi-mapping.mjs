@@ -98,8 +98,6 @@ await midiReceive([0x92, 0x30, 0x7f]);
 await sleep(100);
 check("reassign removes old binding", (await chips(cell("play", "a"))).length === 0);
 check("reassign adds new binding", (await chips(cell("loopIn", "a")))[0] === "Note 0x92 / 0x30");
-check("reassign removes old LED route", (await chips('.midi-cell[data-led="play"][data-deck="a"]')).length === 0);
-check("reassign moves LED to the new action", (await chips('.midi-cell[data-led="loopIn"][data-deck="a"]'))[0] === "0x92 / 0x30");
 
 // --- ポリフォニック・アフタータッチはボタンに割り当てない ---
 await learn(cell("play", "b"));

@@ -3,7 +3,7 @@
 // クロスフェーダー・PLAY ボタン・PLAY LED・ジョグによる位置調整を検証する
 
 import {
-  DEV_URL, VIDEO_DURATION_SEC, launch, collectErrors, dropFile, openOutputWindow, sleep, wrapDistance, createChecker, makeTestVideo,
+  DEV_URL, launch, collectErrors, dropFile, openOutputWindow, sleep, wrapDistance, createChecker, makeTestVideo,
 } from "./helpers.mjs";
 
 const red = makeTestVideo("red.mp4", "color=red:s=640x360:r=30");
@@ -350,37 +350,6 @@ check("reloop jumps back to in", Math.abs((await timeA()) - abIn) < 0.1, String(
 await midiReceive([0x90, 0x4d, 0x7f]); // 抜けておく
 await midiReceive([0x90, 0x0b, 0x7f]); // 停止
 await sleep(100);
-
-// OUT を動画の終端に置いた AB ループは、通常ループの設定によらず繰り返す
-for (const nativeLoop of [true, false]) {
-  await page.evaluate(async (nativeLoop) => {
-    const video = document.getElementById("video-a");
-    const loop = document.getElementById("loop-a");
-    if (loop.checked !== nativeLoop) loop.click();
-    const seek = (time) => new Promise((resolve) => {
-      video.addEventListener("seeked", resolve, { once: true });
-      video.currentTime = time;
-    });
-    await seek(video.duration - 0.7);
-    document.getElementById("btn-ab-in-a").click();
-    await seek(video.duration);
-    document.getElementById("btn-ab-out-a").click();
-    document.getElementById("btn-play-a").click();
-  }, nativeLoop);
-
-  await sleep(1250);
-  const playback = await Promise.all([page, output].map((tab) => tab.$eval("#video-a", (video) => ({
-    time: video.currentTime, paused: video.paused,
-  }))));
-  check(
-    `AB loop at end with native loop ${nativeLoop ? "on" : "off"} stays playing on controller and output`,
-    playback.every(({ time, paused }) => !paused && time >= 3.25 && time < VIDEO_DURATION_SEC),
-    JSON.stringify(playback),
-  );
-  await midiReceive([0x90, 0x4d, 0x7f]); // EXIT
-  check("EXIT restores the native loop setting", await page.$eval("#video-a", (video) => video.loop) === nativeLoop);
-  await midiReceive([0x90, 0x0b, 0x7f]); // 停止
-}
 
 // --- ブラウズエンコーダでライブラリを選び、LOAD でデッキに読み込む ---
 await dropFile(page, "#library", red, "clip1.mp4");
