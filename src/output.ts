@@ -270,7 +270,7 @@ channel.onmessage = (event) => {
       videos[message.deck].src = message.url;
       break;
     case "play":
-      void videos[message.deck].play();
+      if (videos[message.deck].paused) void videos[message.deck].play();
       break;
     case "pause":
       videos[message.deck].pause();

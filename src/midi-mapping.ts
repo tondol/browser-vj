@@ -123,6 +123,10 @@ export function isCcStatus(status: number): boolean {
   return (status & 0xf0) === 0xb0;
 }
 
+export function isInputStatus(status: number): boolean {
+  return isNoteStatus(status) || isCcStatus(status);
+}
+
 // ノートオフを、値 0 のノートオンとして扱う
 export function normalizeStatus(status: number): number {
   return (status & 0xf0) === 0x80 ? 0x90 | (status & 0x0f) : status;
@@ -179,7 +183,7 @@ function parseInput(raw: unknown, index: number): InputBinding {
   if ((info.kind === "absolute" || info.kind === "relative") && !isCcStatus(binding.status)) {
     fail(`${where} の ${info.id} は CC（0xB0〜0xBF）にしか割り当てられません`);
   }
-  if (!isNoteStatus(binding.status) && !isCcStatus(binding.status)) {
+  if (!isInputStatus(binding.status)) {
     fail(`${where}.status はノート（0x80〜0x9F）か CC（0xB0〜0xBF）にしてください`);
   }
   if (raw.lsb !== undefined) {

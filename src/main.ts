@@ -66,8 +66,12 @@ function createDeck(id: DeckId): Deck {
   deck.abButtons.reloop.addEventListener("click", () => toggleAbLoop(deck));
   // rAF が止まる裏タブでも区間の終わりで折り返せるようにする
   deck.video.addEventListener("timeupdate", () => checkAbLoop(deck));
-  // ループオフで終端に達したら停止状態に落とす
   deck.video.addEventListener("ended", () => {
+    if (deck.ab.looping) {
+      checkAbLoop(deck);
+      return;
+    }
+    // ループオフで終端に達したら停止状態に落とす
     if (deck.playing) {
       deck.playing = false;
       deck.playButton.textContent = "再生";
@@ -95,6 +99,13 @@ const decks = [deckA, deckB];
 
 function setLoop(deck: Deck, value: boolean): void {
   deck.loop = value;
+  syncNativeLoop(deck);
+}
+
+function syncNativeLoop(deck: Deck): void {
+  // AB ループ中は動画要素が先に先頭へ戻らないようにする
+  const value = deck.loop && !deck.ab.looping;
+  if (deck.video.loop === value) return;
   deck.video.loop = value;
   previewVideos[deck.id].loop = value;
   post({ type: "loop", deck: deck.id, value });
@@ -144,7 +155,7 @@ function togglePlay(deck: Deck): void {
   }
   const duration = deck.video.duration;
   if (duration && deck.video.currentTime >= duration) {
-    seekTo(deck, 0); // 終端で停止していたら頭出しして再生
+    seekTo(deck, deck.ab.looping ? (deck.ab.in ?? 0) : 0);
   }
   startPlayback(deck);
 }
@@ -209,10 +220,18 @@ function toggleAbLoop(deck: Deck): void {
 function checkAbLoop(deck: Deck): void {
   const { in: start, out: end, looping } = deck.ab;
   if (!looping || !deck.playing || start === null || end === null) return;
-  if (deck.video.currentTime >= end) seekTo(deck, start);
+  if (deck.video.currentTime < end) return;
+  seekTo(deck, start);
+  if (deck.video.paused) {
+    startPlayback(deck);
+  } else {
+    // 出力だけが先に動画の終端で止まっていることがある
+    post({ type: "play", deck: deck.id });
+  }
 }
 
 function renderAbLoop(deck: Deck): void {
+  syncNativeLoop(deck);
   const { in: start, out: end, looping } = deck.ab;
   const buttons = deck.abButtons;
   buttons.in.disabled = !deck.url;
@@ -774,7 +793,7 @@ channel.onmessage = (event) => {
   for (const deck of decks) {
     if (!deck.url) continue;
     post({ type: "load", deck: deck.id, url: deck.url, name: deck.fileName });
-    post({ type: "loop", deck: deck.id, value: deck.loop });
+    post({ type: "loop", deck: deck.id, value: deck.video.loop });
     post({ type: "rate", deck: deck.id, value: deck.video.playbackRate });
     post({ type: "seek", deck: deck.id, time: deck.video.currentTime });
     post({ type: deck.playing ? "play" : "pause", deck: deck.id });

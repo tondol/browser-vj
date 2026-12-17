@@ -98,6 +98,16 @@ await midiReceive([0x92, 0x30, 0x7f]);
 await sleep(100);
 check("reassign removes old binding", (await chips(cell("play", "a"))).length === 0);
 check("reassign adds new binding", (await chips(cell("loopIn", "a")))[0] === "Note 0x92 / 0x30");
+check("reassign removes old LED route", (await chips('.midi-cell[data-led="play"][data-deck="a"]')).length === 0);
+check("reassign moves LED to the new action", (await chips('.midi-cell[data-led="loopIn"][data-deck="a"]'))[0] === "0x92 / 0x30");
+
+// --- ポリフォニック・アフタータッチはボタンに割り当てない ---
+await learn(cell("play", "b"));
+await midiReceive([0xa0, 0x31, 0x40]);
+check("rejects aftertouch for button", await page.$eval("#midi-message", (e) => e.classList.contains("error")));
+check("aftertouch does not create a binding", (await chips(cell("play", "b"))).length === 0);
+await midiReceive([0x93, 0x31, 0x7f]);
+check("can still learn a note after rejecting aftertouch", (await chips(cell("play", "b")))[0] === "Note 0x93 / 0x31");
 
 // --- ジョグは値から読み方を推測する ---
 await learn(cell("jogPlatter", "b"));
